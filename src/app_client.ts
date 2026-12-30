@@ -502,13 +502,13 @@ async function api(p: any, body?: any, opts?: { timeoutMs?: number; hangWarnMs?:
   const isAuthReq = p === '/login' || p === '/auth/telegram';
   const isLongPost = !isGet && /\/admin\/(run|ask|generate|import|squad|season|diagnostics\/run)|\/admin\/referees\/(evaluate-ai|portfolios-all)|\/admin\/referee\/(evaluate-match-ai|portfolio)|\/draw|\/match\/.*(sim|gen|run)|\/matchtv|\/camps/i.test(p);
   const isStateGet = isGet && p.startsWith('/state');
-  const isRefereesGet = isGet && p.startsWith('/admin/referee');
+  const isAdminHeavyGet = isGet && /^\/admin\/(referee|overview|ai-queue|ai-status|ai-history)/i.test(p);
   const reqTimeoutMs = Number(opts?.timeoutMs || 0) > 0
     ? Number(opts?.timeoutMs)
-    : (isStateGet ? 18000 : (isRefereesGet ? 25000 : (isGet ? 10000 : (isLongPost ? 120000 : 15000))));
+    : (isStateGet ? 25000 : (isAdminHeavyGet ? 25000 : (isGet ? 15000 : (isLongPost ? 120000 : 20000))));
   const hangWarnMs = Number(opts?.hangWarnMs || 0) > 0
     ? Number(opts?.hangWarnMs)
-    : (isAuthReq ? 5500 : (isLongPost ? 35000 : (isRefereesGet ? 20000 : 9000)));
+    : (isAuthReq ? 5500 : (isLongPost ? 35000 : (isAdminHeavyGet ? 20000 : 12000)));
 
   const reportApiIssue = (payload: any) => {
     if (isMonitorSkip) return;
@@ -518,7 +518,7 @@ async function api(p: any, body?: any, opts?: { timeoutMs?: number; hangWarnMs?:
   const runReq = async () => {
     const maxAttempts = Number(opts?.maxAttempts || 0) > 0
       ? Number(opts?.maxAttempts)
-      : (isStateGet ? 1 : (isGet ? 3 : 1));
+      : (isStateGet ? 1 : (isAdminHeavyGet ? 2 : (isGet ? 3 : 1)));
     let lastErr: any = null;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       const url = '/api' + p + (isGet ? (p.includes('?') ? '&' : '?') + '_=' + Date.now() : '');
@@ -1181,7 +1181,7 @@ async function boot() {
     __cliCtx.CLUB_TID = safeLsGet('rpl_club_tid');
   }
   try {
-    S.st = await api(getStateApiUrl(), undefined, { timeoutMs: 12000, maxAttempts: 2 });
+    S.st = await api(getStateApiUrl(), undefined, { timeoutMs: 18000, maxAttempts: 2 });
   } catch (x: any) {
     const errCode = x?.code || (typeof navigator !== 'undefined' && navigator.onLine === false ? 'OFFLINE' : 'API_ERROR');
     const errMsg = x?.message || 'Сервер запускается или временно недоступен';

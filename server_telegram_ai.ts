@@ -3545,10 +3545,25 @@ __srvCtx.app.post("/api/admin/players/portraits-stop", __srvCtx.admin, (req: any
 });
 __srvCtx.app.get("/api/admin/ai-queue", __srvCtx.admin, (req: any, res: any) => {
   const now = Date.now(), lead = (__srvCtx.db.settings.aiLeadSec !== void 0 ? +__srvCtx.db.settings.aiLeadSec : 360) * 1e3, horizon = now + 14 * 864e5;
+  const sFx = __srvCtx.seasonFx();
+  const cupRoundCounts = new Map<any, number>();
+  for (let i = 0; i < sFx.length; i++) {
+    const fxItem = sFx[i];
+    if (fxItem && fxItem.comp === "cup" && fxItem.round != null) {
+      cupRoundCounts.set(fxItem.round, (cupRoundCounts.get(fxItem.round) || 0) + 1);
+    }
+  }
+  const fastRoundLabel = (f: any) => {
+    if (f && f.comp === "cup" && !f.label && !f.cupPath && !f.cupStage && !f.stage && f.round != null) {
+      const n = cupRoundCounts.get(f.round) || 0;
+      return ({ 16: "1/16 финала", 8: "1/8 финала", 4: "1/4 финала", 2: "Полуфинал", 1: "Финал" } as Record<number, string>)[n] || `Раунд ${f.round}`;
+    }
+    return __srvCtx.roundLabel(f);
+  };
   const items = [];
-  for (const f of __srvCtx.seasonFx()) {
+  for (const f of sFx) {
     const auto = __srvCtx.isAutoFx(f), t = __srvCtx.realAt(f).getTime();
-    const busy = ["queued", "generating", "live"].includes(f.status);
+    const busy = f.status === "queued" || f.status === "generating" || f.status === "live";
     if (!busy && !(auto && f.status === "scheduled" && t <= horizon)) continue;
     let state = "wait";
     if (f.status === "queued") state = "queued";
@@ -3558,17 +3573,18 @@ __srvCtx.app.get("/api/admin/ai-queue", __srvCtx.admin, (req: any, res: any) => 
     else if (f.err) state = "error";
     else if (f.noAuto) state = "excluded";
     else if (now - t > __srvCtx.AI_MAX_LATE_MS) state = "overdue";
+    const light = __srvCtx.isLightFx(f);
     items.push({
       id: f.id,
       home: __srvCtx.tn(f.home),
       away: __srvCtx.tn(f.away),
       comp: __srvCtx.compName(f),
-      round: __srvCtx.roundLabel(f),
+      round: fastRoundLabel(f),
       startAt: t,
       triggerAt: t - lead,
       auto,
-      light: __srvCtx.isLightFx(f),
-      requests: __srvCtx.isLightFx(f) ? 1 : 2,
+      light,
+      requests: light ? 1 : 2,
       aiCalls: f.aiCalls || 0,
       err: f.err || "",
       genProgress: f.genProgress || null,
@@ -3577,7 +3593,20 @@ __srvCtx.app.get("/api/admin/ai-queue", __srvCtx.admin, (req: any, res: any) => 
     });
   }
   items.sort((x, y) => x.startAt - y.startAt);
-  const log = __srvCtx.db.llmlog.filter((l: any) => now - l.ts < 36e5);
+  let hourOk = 0, hourFail = 0;
+  const llmLog = Array.isArray(__srvCtx.db.llmlog) ? __srvCtx.db.llmlog : [];
+  for (let i = llmLog.length - 1; i >= 0; i--) {
+    const l = llmLog[i];
+    if (!l || now - l.ts >= 36e5) continue;
+    if (l.ok) hourOk++;
+    else hourFail++;
+  }
+  const provs = __srvCtx.provList();
+  let keysCooling = 0;
+  for (let i = 0; i < provs.length; i++) {
+    const p = provs[i];
+    if (__srvCtx.isKeyBlocked(p.key, now, p.model)) keysCooling++;
+  }
   res.json({
     auto: !!__srvCtx.db.settings.auto,
     leadSec: lead / 1e3,
@@ -3585,9 +3614,9 @@ __srvCtx.app.get("/api/admin/ai-queue", __srvCtx.admin, (req: any, res: any) => 
     parallel: +__srvCtx.db.settings.aiParallel || 4,
     running: __srvCtx.running,
     queued: __srvCtx.queue.length,
-    keys: __srvCtx.provList().length,
-    keysCooling: __srvCtx.provList().filter((p: any) => __srvCtx.isKeyBlocked(p.key, now, p.model)).length,
-    lastHour: { ok: log.filter((l: any) => l.ok).length, fail: log.filter((l: any) => !l.ok).length },
+    keys: provs.length,
+    keysCooling,
+    lastHour: { ok: hourOk, fail: hourFail },
     items: items.slice(0, 80)
   });
 });

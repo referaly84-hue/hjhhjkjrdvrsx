@@ -376,27 +376,43 @@ __srvCtx.app.get("/api/admin/overview", __srvCtx.admin, async (req, res) => {
   __srvCtx.syncSecretsFromDisk();
   await __srvCtx.syncDatabaseWithSecretsIfChanged(req);
   __srvCtx.ensureTeamCodes();
+  const now = Date.now();
+  const curSeason = __srvCtx.S();
   const sec = __srvCtx.readSecretsFile();
+  const secStatus = __srvCtx.getSecretsStatus();
   const activeGemini = __srvCtx.getGeminiKeys();
   const envGemini = __srvCtx.getEnvGeminiKeys();
+  const activeGeminiModel = __srvCtx.getGeminiModel();
+  const mistralAll = __srvCtx.secList(__srvCtx.HARDCODED.mistralKeys, process.env.MISTRAL_API_KEY);
+  const openrouterAll = __srvCtx.secList(__srvCtx.HARDCODED.openrouterKeys, process.env.OPENROUTER_API_KEY);
+  const tgTok = __srvCtx.tgToken();
+  const dbUrlVal = __srvCtx.HARDCODED.databaseUrl;
+  const flyeroKey = __srvCtx.resolveFlyeroApiKey();
+  const mgramKey = __srvCtx.resolveMgramApiKey();
   const fileGeminiCount = Array.isArray(sec.geminiKeys) ? sec.geminiKeys.length : (typeof sec.geminiKeys === "string" && sec.geminiKeys.trim() ? sec.geminiKeys.split(/[\n,;\s|]+/).filter(Boolean).length : 0);
   const effModels = {
-    gemini: __srvCtx.getGeminiModel(),
+    gemini: activeGeminiModel,
     mistral: __srvCtx.HARDCODED.mistralModel,
     mistralFallback: __srvCtx.HARDCODED.mistralFallbackModel,
     mistralActive: __srvCtx.getEffectiveMistralModel(),
     openrouter: __srvCtx.HARDCODED.openrouterModel
   };
+  const rosterCounts = new Map<string, number>();
+  const allPlayers = Array.isArray(__srvCtx.db.players) ? __srvCtx.db.players : [];
+  for (let i = 0; i < allPlayers.length; i++) {
+    const tid = allPlayers[i]?.teamId;
+    if (tid) rosterCounts.set(tid, (rosterCounts.get(tid) || 0) + 1);
+  }
   res.json({
     teams: __srvCtx.db.teams.map((t) => ({
       ...__srvCtx.pubTeam(t, true),
-      roster: __srvCtx.rosterOf(t.id).length,
+      roster: rosterCounts.get(t.id) || 0,
       squad: __srvCtx.squadOf(t.id).length,
-      submitted: !!(__srvCtx.db.settings.squadSubmissions?.[t.id]?.season === __srvCtx.S() && Array.isArray(__srvCtx.db.squads[t.id])),
+      submitted: !!(__srvCtx.db.settings.squadSubmissions?.[t.id]?.season === curSeason && Array.isArray(__srvCtx.db.squads[t.id])),
       code: t.code
     })),
     foreignClubPresets: __srvCtx.FOREIGN_CLUBS.map((c) => ({ id: c.id, name: c.name, country: c.country, league: c.league, flag: c.flag })),
-    abroadPoolNames: [...new Set((__srvCtx.db.players || []).map((p) => String(p.abroadClub || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru")),
+    abroadPoolNames: [...new Set(allPlayers.map((p) => String(p.abroadClub || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru")),
     stadiumsCount: (__srvCtx.db.stadiums || []).length,
     comps: getOfficialTechDefeatComps(),
     transferWindow: __srvCtx.getTransferWindowState(),
@@ -405,16 +421,16 @@ __srvCtx.app.get("/api/admin/overview", __srvCtx.admin, async (req, res) => {
       ...__srvCtx.db.settings,
       techDefeatComps: normalizeTechDefeatCompsList(__srvCtx.db.settings.techDefeatComps),
       keys: void 0,
-      tgToken: __srvCtx.tgToken() ? "\u2022\u2022\u2022\u2022" : "",
-      hasTgToken: !!__srvCtx.tgToken(),
+      tgToken: tgTok ? "\u2022\u2022\u2022\u2022" : "",
+      hasTgToken: !!tgTok,
       tgChat: __srvCtx.tgChat(),
       workerUrl: __srvCtx.workerBase(),
       hasWorkerSecret: !!__srvCtx.HARDCODED.workerSecret,
-      hasDatabaseUrl: !!__srvCtx.HARDCODED.databaseUrl,
-      databaseUrlMasked: __srvCtx.maskDatabaseUrl(__srvCtx.HARDCODED.databaseUrl),
+      hasDatabaseUrl: !!dbUrlVal,
+      databaseUrlMasked: __srvCtx.maskDatabaseUrl(dbUrlVal),
       pgActive: __srvCtx.pgActive,
       pgError: __srvCtx.pgLastError,
-      secretsStatus: __srvCtx.getSecretsStatus(),
+      secretsStatus: secStatus,
       appBaseUrl: String(__srvCtx.db.settings.siteUrl || process.env.APP_URL || "").trim().replace(/\/+$/, ""),
       appVersion: String(__srvCtx.db.settings.appVersion || "").trim(),
       activeAppVersion: __srvCtx.APP_VERSION,
@@ -430,8 +446,8 @@ __srvCtx.app.get("/api/admin/overview", __srvCtx.admin, async (req, res) => {
       adsgramBlocks: __srvCtx.getAdsgramBlocks(__srvCtx.db),
       adsgramBlockDefs: __srvCtx.ADSGRAM_BLOCKS,
       requireAdsgramS2S: !!__srvCtx.db.settings.requireAdsgramS2S,
-      hasFlyeroApiKey: !!__srvCtx.resolveFlyeroApiKey(),
-      flyeroKeyMasked: __srvCtx.maskSecretKey(__srvCtx.resolveFlyeroApiKey()),
+      hasFlyeroApiKey: !!flyeroKey,
+      flyeroKeyMasked: __srvCtx.maskSecretKey(flyeroKey),
       flyeroEnabled: __srvCtx.db.settings.flyeroEnabled !== false,
       flyeroIntervalHours: Number.isFinite(Number(__srvCtx.db.settings.flyeroIntervalHours)) ? Math.max(0, Math.min(168, Number(__srvCtx.db.settings.flyeroIntervalHours))) : 24,
       flyeroTasksLimit: (() => {
@@ -442,8 +458,8 @@ __srvCtx.app.get("/api/admin/overview", __srvCtx.admin, async (req, res) => {
       })(),
       requireFlyeroOutsideTg: !!__srvCtx.db.settings.requireFlyeroOutsideTg,
       flyeroPassedUsersCount: __srvCtx.db.flyeroPasses ? Object.keys(__srvCtx.db.flyeroPasses).length : 0,
-      hasMgramApiKey: !!__srvCtx.resolveMgramApiKey(),
-      mgramKeyMasked: __srvCtx.maskSecretKey(__srvCtx.resolveMgramApiKey()),
+      hasMgramApiKey: !!mgramKey,
+      mgramKeyMasked: __srvCtx.maskSecretKey(mgramKey),
       mgramEnabled: __srvCtx.db.settings.mgramEnabled !== false,
       campsTabEnabled: !!__srvCtx.db.settings?.campsTabEnabled
     },
@@ -454,13 +470,13 @@ __srvCtx.app.get("/api/admin/overview", __srvCtx.admin, async (req, res) => {
       geminiFileCount: fileGeminiCount,
       geminiEnvCount: envGemini.length,
       geminiTails: activeGemini.map((k) => "\u2026" + k.slice(-4)),
-      geminiCooling: activeGemini.filter((k) => __srvCtx.isKeyBlocked(k, Date.now(), __srvCtx.getGeminiModel())).length,
-      mistral: __srvCtx.HARDCODED.mistralKeys.length > 0 || !!process.env.MISTRAL_API_KEY,
-      mistralCount: __srvCtx.secList(__srvCtx.HARDCODED.mistralKeys, process.env.MISTRAL_API_KEY).length,
-      mistralTails: __srvCtx.secList(__srvCtx.HARDCODED.mistralKeys, process.env.MISTRAL_API_KEY).map((k) => "\u2026" + k.slice(-4)),
-      openrouter: __srvCtx.HARDCODED.openrouterKeys.length > 0 || !!process.env.OPENROUTER_API_KEY,
-      openrouterCount: __srvCtx.secList(__srvCtx.HARDCODED.openrouterKeys, process.env.OPENROUTER_API_KEY).length,
-      openrouterTails: __srvCtx.secList(__srvCtx.HARDCODED.openrouterKeys, process.env.OPENROUTER_API_KEY).map((k) => "\u2026" + k.slice(-4))
+      geminiCooling: activeGemini.filter((k) => __srvCtx.isKeyBlocked(k, now, activeGeminiModel)).length,
+      mistral: mistralAll.length > 0,
+      mistralCount: mistralAll.length,
+      mistralTails: mistralAll.map((k) => "\u2026" + k.slice(-4)),
+      openrouter: openrouterAll.length > 0,
+      openrouterCount: openrouterAll.length,
+      openrouterTails: openrouterAll.map((k) => "\u2026" + k.slice(-4))
     },
     models: effModels,
     log: (__srvCtx.db.llmlog || []).slice(-25).reverse(),

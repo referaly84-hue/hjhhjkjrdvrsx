@@ -223,28 +223,44 @@ function getSecretsCandidatePaths(): string[] {
   pushUnique("/run/secrets/secrets.json");
   return candidates;
 }
-function readDbUrlFromSecrets() {
+var SECRETS_LOOKUP_TTL_MS = 2000;
+var _resolvedSecretsPathCache: { at: number; path: string } | null = null;
+var _dbUrlCache: { at: number; value: string } | null = null;
+function invalidateSecretsLookupCache() {
+  _resolvedSecretsPathCache = null;
+  _dbUrlCache = null;
+}
+function readDbUrlFromSecrets(force = false) {
+  const now = Date.now();
+  if (!force && _dbUrlCache && now - _dbUrlCache.at < SECRETS_LOOKUP_TTL_MS) {
+    return _dbUrlCache.value;
+  }
+  let found = "";
   for (const f of getSecretsCandidatePaths()) {
     try {
       if (!isRegularFile(f)) continue;
       const raw = __srvCtx.fs3.readFileSync(f, "utf8").replace(/^\uFEFF/, "");
       const sec = JSON.parse(raw);
       const url = extractDbUrlFromSecObj(sec);
-      if (url) return url;
+      if (url) {
+        found = url;
+        break;
+      }
     } catch (err: any) {
       console.warn("[DB] Failed to parse candidate secrets file for DB URL:", err?.message || err);
     }
   }
-  if (process.env.SECRETS_JSON) {
+  if (!found && process.env.SECRETS_JSON) {
     try {
       const sec = JSON.parse(String(process.env.SECRETS_JSON).replace(/^\uFEFF/, ""));
       const url = extractDbUrlFromSecObj(sec);
-      if (url) return url;
+      if (url) found = url;
     } catch (err: any) {
       console.warn("[DB] Failed to parse SECRETS_JSON for DB URL:", err?.name || "parse_error");
     }
   }
-  return "";
+  _dbUrlCache = { at: now, value: found };
+  return found;
 }
 function sanitizePgError(err: any, rawUrl?: string): string {
   let msg = String(err?.message || err || "Ошибка подключения к PostgreSQL");
@@ -1815,9 +1831,14 @@ function hasPopulatedSecretsObj(sec: any): boolean {
   if (__srvCtx.extractLinkniSellCodeFromObj(sec)) return true;
   return false;
 }
-function resolveSecretsFilePath() {
+function resolveSecretsFilePath(force = false) {
+  const now = Date.now();
+  if (!force && _resolvedSecretsPathCache && now - _resolvedSecretsPathCache.at < SECRETS_LOOKUP_TTL_MS) {
+    return _resolvedSecretsPathCache.path;
+  }
   let firstExistingJson = "";
   let firstExisting = "";
+  let found = "";
   for (const f of getSecretsCandidatePaths()) {
     try {
       if (!isRegularFile(f)) continue;
@@ -1827,12 +1848,17 @@ function resolveSecretsFilePath() {
         if (!firstExistingJson) firstExistingJson = f;
       }
       const parsed = JSON.parse(raw);
-      if (hasPopulatedSecretsObj(parsed)) return f;
+      if (hasPopulatedSecretsObj(parsed)) {
+        found = f;
+        break;
+      }
     } catch {
       if (!firstExisting) firstExisting = f;
     }
   }
-  return firstExistingJson || firstExisting || __srvCtx.path3.resolve("secrets.json");
+  const resolved = found || firstExistingJson || firstExisting || __srvCtx.path3.resolve("secrets.json");
+  _resolvedSecretsPathCache = { at: now, path: resolved };
+  return resolved;
 }
 function resolveWritableSecretsFilePath() {
   for (const f of getSecretsCandidatePaths()) {
@@ -1954,6 +1980,7 @@ function saveSecretsFile(updates: any) {
       lastSecretsStamp = `${st.mtimeMs}:${st.size}`;
       lastSecretsParseError = "";
       __srvCtx._secCache = { path: target, stamp: lastSecretsStamp, data: merged };
+      invalidateSecretsLookupCache();
     } catch (err: any) {
       console.warn("[Secrets] Failed to refresh secrets cache stamp:", err?.message || err);
     }
@@ -1965,7 +1992,8 @@ function saveSecretsFile(updates: any) {
 }
 function syncSecretsFromDisk(force = false) {
   try {
-    const target = resolveSecretsFilePath();
+    if (force) invalidateSecretsLookupCache();
+    const target = resolveSecretsFilePath(force);
     if (!isRegularFile(target)) return false;
     const st = __srvCtx.fs3.statSync(target);
     const stamp = `${st.mtimeMs}:${st.size}`;
