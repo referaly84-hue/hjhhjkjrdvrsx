@@ -36,13 +36,19 @@ export function registerCoreConfigModule(__srvCtx: any) {
     resolveMinMatchPlayers: { enumerable: true, configurable: true, get: () => resolveMinMatchPlayers },
   });
 
+const _logoExistsCache = new Map<string, boolean>();
 function localLogoAssetExists(url: string | null | undefined): boolean {
   const s = String(url || "").trim();
   if (!s) return false;
   const normalized = s.startsWith("/public/") ? s.slice("/public".length) : s;
   if (!normalized.startsWith("/assets/aistudio/") && !normalized.startsWith("/logos/")) return true;
+  const hit = _logoExistsCache.get(normalized);
+  if (hit !== undefined) return hit;
   const rel = normalized.slice(1);
-  return fs3.existsSync(path3.join(__srvCtx.PUBLIC_ROOT_DIR, rel)) || fs3.existsSync(path3.join(__srvCtx.DIST_ROOT_DIR, rel));
+  const exists = fs3.existsSync(path3.join(__srvCtx.PUBLIC_ROOT_DIR, rel)) || fs3.existsSync(path3.join(__srvCtx.DIST_ROOT_DIR, rel));
+  if (_logoExistsCache.size > 2000) _logoExistsCache.clear();
+  _logoExistsCache.set(normalized, exists);
+  return exists;
 }
 
 function lookupExactOfficialClubLogo(rawKey: string): string {

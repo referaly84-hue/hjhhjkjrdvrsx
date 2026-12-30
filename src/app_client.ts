@@ -444,6 +444,7 @@ function getApiCacheTtl(p: any) {
   if (p.startsWith('/national')) return 12000;
   if (p.startsWith('/club')) return 8000;
   if (p.startsWith('/admin/overview')) return 30000;
+  if (p.startsWith('/admin/stability/overview')) return 5000;
   if (p.startsWith('/admin/referees') || p.startsWith('/admin/coaches') || p.startsWith('/tournaments') || p.startsWith('/transfers')) return 20000;
   return 0;
 }
@@ -502,7 +503,7 @@ async function api(p: any, body?: any, opts?: { timeoutMs?: number; hangWarnMs?:
   const isAuthReq = p === '/login' || p === '/auth/telegram';
   const isLongPost = !isGet && /\/admin\/(run|ask|generate|import|squad|season|diagnostics\/run)|\/admin\/referees\/(evaluate-ai|portfolios-all)|\/admin\/referee\/(evaluate-match-ai|portfolio)|\/draw|\/match\/.*(sim|gen|run)|\/matchtv|\/camps/i.test(p);
   const isStateGet = isGet && p.startsWith('/state');
-  const isAdminHeavyGet = isGet && /^\/admin\/(referee|overview|ai-queue|ai-status|ai-history)/i.test(p);
+  const isAdminHeavyGet = isGet && /^\/admin\/(referee|overview|stability\/overview|ai-queue|ai-status|ai-history)/i.test(p);
   const reqTimeoutMs = Number(opts?.timeoutMs || 0) > 0
     ? Number(opts?.timeoutMs)
     : (isStateGet ? 25000 : (isAdminHeavyGet ? 25000 : (isGet ? 15000 : (isLongPost ? 120000 : 20000))));
@@ -1201,7 +1202,7 @@ async function boot() {
       return;
     }
     markBooted();
-    const ver = (document.getElementById('app-ver-tag')?.textContent || '').trim() || 'v1.1.6';
+    const ver = (document.getElementById('app-ver-tag')?.textContent || '').trim() || 'v1.1.7';
     setHtml($('#app'), `
       <div class="panel" style="max-width:460px;margin:20px auto;text-align:center;padding:22px 16px">
         <div style="font-size:28px;margin-bottom:8px">📡</div>
@@ -1578,7 +1579,7 @@ function drawChrome() {
 
   const verEl = document.getElementById('app-ver-tag');
   if (verEl) {
-    const vStr = 'v' + String(S.st?.version || '1.1.6');
+    const vStr = 'v' + String(S.st?.version || '1.1.7');
     if (verEl.textContent !== vStr && !verEl.textContent.includes('Сброс')) {
       verEl.textContent = vStr;
       verEl.title = vStr;

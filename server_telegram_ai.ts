@@ -1661,7 +1661,13 @@ __srvCtx.app.post("/api/admin/telegram/send-today", __srvCtx.admin, async (req: 
   }
   return res.json({ ok: 1, count: 0, message: `На ${__srvCtx.ruDateStr(dateStr)} матчей РПЛ и Кубка России не запланировано` });
 });
+let _tgRecipientsCache: { key: string; at: number; list: any[] } | null = null;
 function buildTelegramRecipientsList() {
+  const now = Date.now();
+  const cacheKey = `${Object.keys(__srvCtx.db.telegramUsers || {}).length}:${Object.keys(__srvCtx.db.telegramClubLinks || {}).length}:${Object.keys(__srvCtx.db.ownerProfiles || {}).length}`;
+  if (_tgRecipientsCache && _tgRecipientsCache.key === cacheKey && now - _tgRecipientsCache.at < 10_000) {
+    return _tgRecipientsCache.list;
+  }
   const byId = new Map<string, any>();
   const ensureRec = (rawId: any) => {
     const id = String(rawId || "").replace(/^tg_/, "").trim();
@@ -1753,11 +1759,13 @@ function buildTelegramRecipientsList() {
     }
   }
 
-  return Array.from(byId.values()).sort((a, b) => {
+  const sortedList = Array.from(byId.values()).sort((a, b) => {
     if (Boolean(b.teamId) !== Boolean(a.teamId)) return Boolean(b.teamId) ? 1 : -1;
     if ((b.lastSeenAt || 0) !== (a.lastSeenAt || 0)) return (b.lastSeenAt || 0) - (a.lastSeenAt || 0);
     return String(a.displayName || "").localeCompare(String(b.displayName || ""), "ru");
   });
+  _tgRecipientsCache = { key: cacheKey, at: now, list: sortedList };
+  return sortedList;
 }
 async function sendTelegramDirectMessage(token: string, chatId: string, rawText: string, parseMode: "HTML" | "plain" = "HTML", replyMarkup?: any) {
   const chunks = __srvCtx.splitTgText(rawText, 3800);

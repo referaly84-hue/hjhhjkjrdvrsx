@@ -401,9 +401,9 @@ const BASE_APP_VERSION = (() => {
   try {
     const pkgPath = path3.resolve(path3.dirname(fileURLToPath(import.meta.url)), "package.json");
     const pkg = JSON.parse(fs3.readFileSync(pkgPath, "utf8"));
-    return String(pkg?.version || "1.1.6");
+    return String(pkg?.version || "1.1.7");
   } catch {
-    return "1.1.6";
+    return "1.1.7";
   }
 })();
 
@@ -1617,7 +1617,9 @@ async function startBackgroundWorkers() {
   startAdsSdkWarmup();
   __srvCtx.startTelegramBotPolling?.();
 
-  void stabilityCtrl?.syncFromPgOnReady().then(() => stabilityCtrl?.checkStartupVersionBackup());
+  void stabilityCtrl?.syncFromPgOnReady().then(() => {
+    scheduleWorkerTimeout(() => { void stabilityCtrl?.checkStartupVersionBackup(); }, 15_000);
+  });
 }
 
 function stopBackgroundWorkers() {

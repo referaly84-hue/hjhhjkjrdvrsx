@@ -25,7 +25,7 @@ function makeJsonCache(maxEntries = 40) {
     },
     set(key: string, data: any, hasLive = false): CachedJsonEntry {
       const raw = Buffer.from(JSON.stringify(data), "utf8");
-      const gz = raw.length >= 1024 ? gzipSync(raw, { level: 5 }) : raw;
+      const gz = raw.length >= 1024 ? gzipSync(raw, { level: 2 }) : raw;
       const entry: CachedJsonEntry = { key, at: Date.now(), raw, gz, hasLive };
       if (map.size >= maxEntries) {
         const firstKey = map.keys().next().value;
@@ -129,9 +129,10 @@ __srvCtx.app.get("/api/state", (req: any, res: any) => {
   const ldWarmup = ld?.warmupStep || 0;
   const ldStartedAt = ld?.startedAt || null;
   const matchTvLive = __srvCtx.matchTvCtrl ? __srvCtx.matchTvCtrl.getLiveStateSummary() : { active: false, hasEpisode: false };
-  const isAnonGuestLite = isLite && !req.me && !req.query?.teamId;
-  if (isAnonGuestLite) {
-    const liteKey = `${__srvCtx.APP_VERSION}|${seasonForMeta}|${getPubCacheVer()}|${allFixtures.length}|${doneCnt}|${liveCnt}|${liveSig}|${timeMode}|${autoFlag ? 1 : 0}|${ldActive ? 1 : 0}:${ldTournament}:${ldStage}:${ldStep}:${ldWarmup}:${ldStartedAt || ""}|${matchTvLive?.active ? 1 : 0}:${matchTvLive?.hasEpisode ? 1 : 0}:${matchTvLive?.episodeId || ""}:${matchTvLive?.phase || ""}`;
+  const isCacheableLite = isLite && !req.query?.teamId && (!req.me || req.me.role === "admin");
+  const liteScope = req.me?.role === "admin" ? "a" : "g";
+  if (isCacheableLite) {
+    const liteKey = `${liteScope}|${__srvCtx.APP_VERSION}|${seasonForMeta}|${getPubCacheVer()}|${allFixtures.length}|${doneCnt}|${liveCnt}|${liveSig}|${timeMode}|${autoFlag ? 1 : 0}|${ldActive ? 1 : 0}:${ldTournament}:${ldStage}:${ldStep}:${ldWarmup}:${ldStartedAt || ""}|${matchTvLive?.active ? 1 : 0}:${matchTvLive?.hasEpisode ? 1 : 0}:${matchTvLive?.episodeId || ""}:${matchTvLive?.phase || ""}`;
     const liteHit = _stateLiteJsonCache.get(liteKey, 1500);
     if (liteHit) return sendCachedJson(req, res, liteHit);
   }
@@ -187,8 +188,8 @@ __srvCtx.app.get("/api/state", (req: any, res: any) => {
     matchTvLive,
   };
   if (isLite) {
-    if (isAnonGuestLite) {
-      const liteKey = `${__srvCtx.APP_VERSION}|${seasonForMeta}|${getPubCacheVer()}|${allFixtures.length}|${doneCnt}|${liveCnt}|${liveSig}|${timeMode}|${autoFlag ? 1 : 0}|${ldActive ? 1 : 0}:${ldTournament}:${ldStage}:${ldStep}:${ldWarmup}:${ldStartedAt || ""}|${matchTvLive?.active ? 1 : 0}:${matchTvLive?.hasEpisode ? 1 : 0}:${matchTvLive?.episodeId || ""}:${matchTvLive?.phase || ""}`;
+    if (isCacheableLite) {
+      const liteKey = `${liteScope}|${__srvCtx.APP_VERSION}|${seasonForMeta}|${getPubCacheVer()}|${allFixtures.length}|${doneCnt}|${liveCnt}|${liveSig}|${timeMode}|${autoFlag ? 1 : 0}|${ldActive ? 1 : 0}:${ldTournament}:${ldStage}:${ldStep}:${ldWarmup}:${ldStartedAt || ""}|${matchTvLive?.active ? 1 : 0}:${matchTvLive?.hasEpisode ? 1 : 0}:${matchTvLive?.episodeId || ""}:${matchTvLive?.phase || ""}`;
       return sendCachedJson(req, res, _stateLiteJsonCache.set(liteKey, payload, liveCnt > 0));
     }
     return res.json(payload);

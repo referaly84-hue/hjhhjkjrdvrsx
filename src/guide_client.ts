@@ -458,7 +458,7 @@ const FAQ_ITEMS: FaqItem[] = [
   {
     id: 'cache-vpn',
     q: 'Что делать, если в Telegram зависла старая версия или не грузится эфир?',
-    a: '1) Отключите VPN или смените сервер VPN — часто именно он режет соединение с эфиром или рекламой. 2) Сделайте двойной тап (два быстрых нажатия) по полупрозрачному номеру версии в правом нижнем углу экрана (например, v1.1.6) — это мгновенно очистит кэш Telegram Mini App и перезагрузит свежую версию.',
+    a: '1) Отключите VPN или смените сервер VPN — часто именно он режет соединение с эфиром или рекламой. 2) Сделайте двойной тап (два быстрых нажатия) по полупрозрачному номеру версии в правом нижнем углу экрана (например, v1.1.7) — это мгновенно очистит кэш Telegram Mini App и перезагрузит свежую версию.',
   },
   {
     id: 'postponed-match',
@@ -1760,7 +1760,7 @@ function renderSectionFaq(
   appVer: string,
   checks: Record<string, boolean>
 ): string {
-  const vTag = 'v' + String(appVer || '1.1.6').replace(/^v/i, '');
+  const vTag = 'v' + String(appVer || '1.1.7').replace(/^v/i, '');
   return `
     <div class="guide-section-stack">
       <div class="panel">
@@ -1855,7 +1855,7 @@ function renderGuidePage(app: HTMLElement, helpers: GuideHelpers, rawSection?: s
             : activeSection === 'leagues'
               ? renderSectionLeagues(checks, e)
               : activeSection === 'faq'
-                ? renderSectionFaq(e, openFaq, String(S.st?.version || '1.1.6'), checks)
+                ? renderSectionFaq(e, openFaq, String(S.st?.version || '1.1.7'), checks)
                 : renderSectionStart(helpers, checks, demoTMode);
 
     setHtml(app, `

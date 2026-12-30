@@ -254,14 +254,21 @@ export function createStabilityController(ctx: StabilityContext) {
     },
   };
 
+  let _settingsCache: { at: number; val: StabilitySettings } | null = null;
+  function invalidateSettingsCache() {
+    _settingsCache = null;
+  }
+
   function getSettings(): StabilitySettings {
+    const now = Date.now();
+    if (_settingsCache && now - _settingsCache.at < 2000) return _settingsCache.val;
     const db = ctx.getDb();
     const raw = (db?.settings?.stability && typeof db.settings.stability === "object") ? db.settings.stability : {};
     const sec = ctx.readSecretsFile?.() || {};
     const envChat = String(process.env.ADMIN_TG_CHAT_ID || "").trim();
     const secChat = String(sec.alertChatIds || sec.adminTgChatId || "").trim();
     const minSev: IncidentSeverity = ["warn", "error", "critical"].includes(raw.minSeverity) ? raw.minSeverity : "error";
-    return {
+    const val: StabilitySettings = {
       alertsEnabled: raw.alertsEnabled !== false,
       alertChatIds: String(raw.alertChatIds ?? (secChat || envChat || "")).trim(),
       minSeverity: minSev,
@@ -272,10 +279,12 @@ export function createStabilityController(ctx: StabilityContext) {
       autoBackupPreUpdate: raw.autoBackupPreUpdate !== false,
       maxBackupsKeep: Math.max(5, Math.min(100, Math.round(Number(raw.maxBackupsKeep) || DEFAULT_STABILITY_SETTINGS.maxBackupsKeep))),
     };
+    _settingsCache = { at: now, val };
+    return val;
   }
 
-  function resolveAlertTargets(): { token: string; chatIds: string[] } {
-    const st = getSettings();
+  function resolveAlertTargets(preloadedSettings?: StabilitySettings): { token: string; chatIds: string[] } {
+    const st = preloadedSettings || getSettings();
     const sec = ctx.readSecretsFile?.() || {};
     const envChat = String(process.env.ADMIN_TG_CHAT_ID || "").trim();
     const secChat = String(sec.alertChatIds || sec.adminTgChatId || "").trim();
@@ -886,9 +895,10 @@ export function createStabilityController(ctx: StabilityContext) {
         includeMatches: !!opts.includeMatches,
       });
 
+      await new Promise<void>((resolve) => setImmediate(resolve));
       const jsonBuf = Buffer.from(JSON.stringify(snapshotObj), "utf8");
       const gzBuf = await new Promise<Buffer>((resolve, reject) => {
-        zlib.gzip(jsonBuf, { level: 6 }, (err, out) => (err ? reject(err) : resolve(out)));
+        zlib.gzip(jsonBuf, { level: 4 }, (err, out) => (err ? reject(err) : resolve(out)));
       });
 
       let storedOnDisk = false;
@@ -1364,7 +1374,7 @@ export function createStabilityController(ctx: StabilityContext) {
     app.get("/api/admin/stability/overview", ctx.admin, (req: any, res: Response) => {
       const st = getSettings();
       const counts = getOpenCounts();
-      const { token, chatIds } = resolveAlertTargets();
+      const { token, chatIds } = resolveAlertTargets(st);
       const loginAvgMs = metrics.login.attempts ? Math.round(metrics.login.totalMs / metrics.login.attempts) : 0;
 
       res.json({
@@ -1385,8 +1395,11 @@ export function createStabilityController(ctx: StabilityContext) {
           targetsCount: chatIds.length,
           targets: chatIds,
         },
-        incidents: incidents.slice(0, 200),
-        backups: backupsIndex.slice(0, 100),
+        incidents: incidents.slice(0, 120).map((inc) => ({
+          ...inc,
+          occurrences: Array.isArray(inc.occurrences) ? inc.occurrences.slice(0, 1) : [],
+        })),
+        backups: backupsIndex.slice(0, 60),
         tgRecipients: (ctx.buildTelegramRecipientsList?.() || []).slice(0, 40),
       });
     });
@@ -1441,11 +1454,12 @@ export function createStabilityController(ctx: StabilityContext) {
         maxBackupsKeep: b.maxBackupsKeep !== undefined ? Math.max(5, Math.min(100, Math.round(Number(b.maxBackupsKeep) || 30))) : prev.maxBackupsKeep,
       };
       db.settings.stability = next;
+      invalidateSettingsCache();
       ctx.saveNow(false, "settings");
       if (b.saveToSecrets !== false && next.alertChatIds) {
         ctx.saveSecretsFile?.({ alertChatIds: next.alertChatIds });
       }
-      res.json({ ok: 1, settings: next, alertDelivery: resolveAlertTargets() });
+      res.json({ ok: 1, settings: next, alertDelivery: resolveAlertTargets(next) });
     });
 
     app.post("/api/admin/stability/test-alert", ctx.admin, async (req: any, res: Response) => {
