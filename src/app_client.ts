@@ -443,7 +443,7 @@ function getApiCacheTtl(p: any) {
   if (p.startsWith('/leaders') || p.startsWith('/awards/')) return 20000;
   if (p.startsWith('/national')) return 12000;
   if (p.startsWith('/club')) return 8000;
-  if (p.startsWith('/admin/overview')) return 15000;
+  if (p.startsWith('/admin/overview')) return 30000;
   if (p.startsWith('/admin/referees') || p.startsWith('/admin/coaches') || p.startsWith('/tournaments') || p.startsWith('/transfers')) return 20000;
   return 0;
 }

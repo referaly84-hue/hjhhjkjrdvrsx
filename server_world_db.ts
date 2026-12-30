@@ -221,6 +221,8 @@ export function registerWorldDbModule(__srvCtx: any) {
     ntTypeOfTid: { enumerable: true, configurable: true, get: () => ntTypeOfTid },
     outText: { enumerable: true, configurable: true, get: () => outText },
     pgCodes: { enumerable: true, configurable: true, get: () => pgCodes, set: (v: any) => { pgCodes = v; } },
+    publicCacheVer: { enumerable: true, configurable: true, get: () => publicCacheVer },
+    bumpPublicCacheVer: { enumerable: true, configurable: true, get: () => bumpPublicCacheVer },
     player: { enumerable: true, configurable: true, get: () => player },
     putMatch: { enumerable: true, configurable: true, get: () => putMatch },
     putMatchNow: { enumerable: true, configurable: true, get: () => putMatchNow },
@@ -846,7 +848,7 @@ function getPowerTierSnapshot() {
   for (let i = 0; i < teams.length; i++) {
     budgetSum += Number(teams[i]?.budget || 0);
   }
-  const key = `${S()}:${db?._savedAt || 0}:${fixtures.length}:${doneCount}:${teams.length}:${derbies.length}:${budgetSum}`;
+  const key = `${S()}:${publicCacheVer}:${fixtures.length}:${doneCount}:${teams.length}:${derbies.length}:${budgetSum}`;
   const now = Date.now();
   if (_powerTierMemo && _powerTierMemo.key === key && now - _powerTierMemo.at < 5000) {
     return _powerTierMemo;
@@ -1231,7 +1233,39 @@ function flushFileDbAsync() {
   getDbFileWriter().flushAsync(() => JSON.stringify(__srvCtx.db));
 }
 
+var publicCacheVer = 1;
+var PUBLIC_CACHE_DIRTY_KEYS = new Set([
+  "fixtures", "teams", "comps", "tournaments", "settings", "cupState2026", "cup",
+  "players", "squads", "derbies", "internationalBreaks", "stadiums", "referees",
+  "assistants", "coaches", "staff", "clubFines", "clubFairPlayAdjustments",
+  "liveDraw", "matchTv", "transfers", "transferRequests", "friendlyRequests",
+  "nationalTeam", "nationalTeamU21", "lineups", "tactics", "cityClimates", "*"
+]);
+var _cupRoundCountMemo: { key: string; map: Map<any, number> } | null = null;
+function bumpPublicCacheVer(dirtyKeys?: string | string[] | Set<string>) {
+  if (!dirtyKeys) {
+    publicCacheVer++;
+    _cupRoundCountMemo = null;
+    return;
+  }
+  const list = typeof dirtyKeys === "string" ? [dirtyKeys] : Array.from(dirtyKeys);
+  if (!list.length) {
+    publicCacheVer++;
+    _cupRoundCountMemo = null;
+    return;
+  }
+  for (let i = 0; i < list.length; i++) {
+    const k = String(list[i] || "").trim();
+    if (!k || PUBLIC_CACHE_DIRTY_KEYS.has(k)) {
+      publicCacheVer++;
+      _cupRoundCountMemo = null;
+      return;
+    }
+  }
+}
+
 function save(dirtyKeys?: string | string[] | Set<string>) {
+  bumpPublicCacheVer(dirtyKeys);
   if (__srvCtx.pgActive) {
     __srvCtx.db._savedAt = Date.now();
     __srvCtx.pgQueueState(() => __srvCtx.db, false, dirtyKeys);
@@ -1246,6 +1280,7 @@ function saveNow(immediatePg = false, dirtyKeys?: string | string[] | Set<string
     clearTimeout(saveT);
     saveT = null;
   }
+  bumpPublicCacheVer(dirtyKeys);
   try {
     if (!__srvCtx.pgActive && __srvCtx.db?._wipedEmpty) return;
     __srvCtx.db._savedAt = Date.now();
@@ -2654,7 +2689,19 @@ function roundLabel(f: any) {
     }
     if (f.stage) return String(f.stage);
     if (f.round != null) {
-      const n = seasonFx().filter((x: any) => x.comp === "cup" && x.round === f.round).length;
+      const fxLen = Array.isArray(__srvCtx.db?.fixtures) ? __srvCtx.db.fixtures.length : 0;
+      const memoKey = `${S()}:${publicCacheVer}:${fxLen}`;
+      let counts = _cupRoundCountMemo && _cupRoundCountMemo.key === memoKey ? _cupRoundCountMemo.map : null;
+      if (!counts) {
+        counts = new Map<any, number>();
+        const sFx = seasonFx();
+        for (let i = 0; i < sFx.length; i++) {
+          const x = sFx[i];
+          if (x && x.comp === "cup" && x.round != null) counts.set(x.round, (counts.get(x.round) || 0) + 1);
+        }
+        _cupRoundCountMemo = { key: memoKey, map: counts };
+      }
+      const n = counts.get(f.round) || 0;
       return ({ 16: "1/16 \u0444\u0438\u043D\u0430\u043B\u0430", 8: "1/8 \u0444\u0438\u043D\u0430\u043B\u0430", 4: "1/4 \u0444\u0438\u043D\u0430\u043B\u0430", 2: "\u041F\u043E\u043B\u0443\u0444\u0438\u043D\u0430\u043B", 1: "\u0424\u0438\u043D\u0430\u043B" } as Record<number, string>)[n] || `\u0420\u0430\u0443\u043D\u0434 ${f.round}`;
     }
     return "\u041A\u0443\u0431\u043E\u043A \u0420\u043E\u0441\u0441\u0438\u0438";
@@ -3209,6 +3256,8 @@ async function getTeamOfRoundStatsForComp(comp: string): Promise<TorCompStats> {
 }
 
 var invalidateAgg = () => {
+  publicCacheVer++;
+  _cupRoundCountMemo = null;
   aggCache = null;
   _natStatsMemo = null;
   _motRoundMemo = null;

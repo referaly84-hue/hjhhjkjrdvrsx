@@ -58,6 +58,31 @@ const _fixturesJsonCache = makeJsonCache(36);
 const _tableJsonCache = makeJsonCache(20);
 const _regsJsonCache = makeJsonCache(8);
 const _stateLiteJsonCache = makeJsonCache(6);
+const _cupStructureJsonCache = makeJsonCache(6);
+const _matchWeatherRefreshAt = new Map<string, number>();
+const MATCH_WEATHER_RETRY_MS = 10 * 60 * 1000;
+function scheduleMatchWeatherRefresh(f: any, city: string, date: string, time: string) {
+  if (!f || !f.id || process.env.NODE_ENV === "test") return;
+  const now = Date.now();
+  const prev = _matchWeatherRefreshAt.get(f.id) || 0;
+  if (now - prev < MATCH_WEATHER_RETRY_MS) return;
+  _matchWeatherRefreshAt.set(f.id, now);
+  if (_matchWeatherRefreshAt.size > 500) {
+    const firstKey = _matchWeatherRefreshAt.keys().next().value;
+    if (firstKey !== undefined) _matchWeatherRefreshAt.delete(firstKey);
+  }
+  void __srvCtx.fetchRealMatchWeather(city, date, time)
+    .then((realW: any) => {
+      if (realW && !realW.isStatistical && __srvCtx.isValidRichWeather(realW)) {
+        f.weather = realW.text;
+        f.weatherShort = realW.short;
+        f.weatherDetails = realW;
+        __srvCtx.save?.("fixtures");
+      }
+    })
+    .catch(() => {});
+}
+const getPubCacheVer = () => __srvCtx.publicCacheVer ?? __srvCtx.db?._savedAt ?? 0;
 
 __srvCtx.app.get("/api/state", (req: any, res: any) => {
   const now = Date.now();
@@ -106,7 +131,7 @@ __srvCtx.app.get("/api/state", (req: any, res: any) => {
   const matchTvLive = __srvCtx.matchTvCtrl ? __srvCtx.matchTvCtrl.getLiveStateSummary() : { active: false, hasEpisode: false };
   const isAnonGuestLite = isLite && !req.me && !req.query?.teamId;
   if (isAnonGuestLite) {
-    const liteKey = `${__srvCtx.APP_VERSION}|${seasonForMeta}|${__srvCtx.db._savedAt || 0}|${allFixtures.length}|${doneCnt}|${liveCnt}|${liveSig}|${timeMode}|${autoFlag ? 1 : 0}|${ldActive ? 1 : 0}:${ldTournament}:${ldStage}:${ldStep}:${ldWarmup}:${ldStartedAt || ""}|${matchTvLive?.active ? 1 : 0}:${matchTvLive?.hasEpisode ? 1 : 0}:${matchTvLive?.episodeId || ""}:${matchTvLive?.phase || ""}`;
+    const liteKey = `${__srvCtx.APP_VERSION}|${seasonForMeta}|${getPubCacheVer()}|${allFixtures.length}|${doneCnt}|${liveCnt}|${liveSig}|${timeMode}|${autoFlag ? 1 : 0}|${ldActive ? 1 : 0}:${ldTournament}:${ldStage}:${ldStep}:${ldWarmup}:${ldStartedAt || ""}|${matchTvLive?.active ? 1 : 0}:${matchTvLive?.hasEpisode ? 1 : 0}:${matchTvLive?.episodeId || ""}:${matchTvLive?.phase || ""}`;
     const liteHit = _stateLiteJsonCache.get(liteKey, 1500);
     if (liteHit) return sendCachedJson(req, res, liteHit);
   }
@@ -122,7 +147,7 @@ __srvCtx.app.get("/api/state", (req: any, res: any) => {
       _stateLiveMemo = { key: liveKey, at: now, items: liveItems };
     }
   }
-  const metaKey = `${seasonForMeta}:${__srvCtx.db._savedAt || 0}:${allFixtures.length}:${doneCnt}:${liveCnt}`;
+  const metaKey = `${seasonForMeta}:${getPubCacheVer()}:${allFixtures.length}:${doneCnt}:${liveCnt}`;
   let stateMeta = _stateMetaMemo && _stateMetaMemo.key === metaKey && now - _stateMetaMemo.at < 1500 ? _stateMetaMemo : null;
   if (!stateMeta) {
     stateMeta = {
@@ -163,13 +188,13 @@ __srvCtx.app.get("/api/state", (req: any, res: any) => {
   };
   if (isLite) {
     if (isAnonGuestLite) {
-      const liteKey = `${__srvCtx.APP_VERSION}|${seasonForMeta}|${__srvCtx.db._savedAt || 0}|${allFixtures.length}|${doneCnt}|${liveCnt}|${liveSig}|${timeMode}|${autoFlag ? 1 : 0}|${ldActive ? 1 : 0}:${ldTournament}:${ldStage}:${ldStep}:${ldWarmup}:${ldStartedAt || ""}|${matchTvLive?.active ? 1 : 0}:${matchTvLive?.hasEpisode ? 1 : 0}:${matchTvLive?.episodeId || ""}:${matchTvLive?.phase || ""}`;
+      const liteKey = `${__srvCtx.APP_VERSION}|${seasonForMeta}|${getPubCacheVer()}|${allFixtures.length}|${doneCnt}|${liveCnt}|${liveSig}|${timeMode}|${autoFlag ? 1 : 0}|${ldActive ? 1 : 0}:${ldTournament}:${ldStage}:${ldStep}:${ldWarmup}:${ldStartedAt || ""}|${matchTvLive?.active ? 1 : 0}:${matchTvLive?.hasEpisode ? 1 : 0}:${matchTvLive?.episodeId || ""}:${matchTvLive?.phase || ""}`;
       return sendCachedJson(req, res, _stateLiteJsonCache.set(liteKey, payload, liveCnt > 0));
     }
     return res.json(payload);
   }
   const season = __srvCtx.S();
-  const fullKey = `${season}:${__srvCtx.db._savedAt || 0}:${(__srvCtx.db.teams || []).length}:${(__srvCtx.db.tournaments || []).length}:${(__srvCtx.db.comps || []).length}`;
+  const fullKey = `${season}:${getPubCacheVer()}:${(__srvCtx.db.teams || []).length}:${(__srvCtx.db.tournaments || []).length}:${(__srvCtx.db.comps || []).length}`;
   if (_stateFullMemo && _stateFullMemo.key === fullKey && now - _stateFullMemo.at < 30000) {
     Object.assign(payload, _stateFullMemo.data);
     return res.json(payload);
@@ -205,7 +230,7 @@ __srvCtx.app.get("/api/state", (req: any, res: any) => {
 
 __srvCtx.app.get("/api/regulations", (req: any, res: any) => {
   const season = __srvCtx.S();
-  const key = `${season}:${__srvCtx.db._savedAt || 0}`;
+  const key = `${season}:${getPubCacheVer()}`;
   const hit = _regsJsonCache.get(key, 60000);
   if (hit) return sendCachedJson(req, res, hit);
   return sendCachedJson(req, res, _regsJsonCache.set(key, __srvCtx.getSeasonRegulations(season)));
@@ -221,7 +246,7 @@ __srvCtx.app.get("/api/table/:comp", (req: any, res: any) => {
   const season = __srvCtx.S();
   const hasLive = Array.isArray(__srvCtx.db.fixtures) && __srvCtx.db.fixtures.some((f: any) => f && f.status === "live" && f.comp === comp);
   const ttl = hasLive ? 2000 : 120000;
-  const key = `${season}:${__srvCtx.db._savedAt || 0}:${comp}`;
+  const key = `${season}:${getPubCacheVer()}:${comp}`;
   const hit = _tableJsonCache.get(key, ttl);
   if (hit) return sendCachedJson(req, res, hit);
   return sendCachedJson(req, res, _tableJsonCache.set(key, __srvCtx.table(comp), hasLive));
@@ -271,7 +296,7 @@ __srvCtx.app.get("/api/fixtures", (req: any, res: any) => {
   const allFx = Array.isArray(__srvCtx.db.fixtures) ? __srvCtx.db.fixtures : [];
   const hasLive = allFx.some((f: any) => f && f.status === "live");
   const ttl = hasLive ? 1500 : 120000;
-  const cacheKey = `${season}|${__srvCtx.db._savedAt || 0}|${allFx.length}|${viewerScope}|${qComp}|${qComps}|${incTeam}|${qTeam}|${qStatus}|${qRound}|${compact ? 1 : 0}|${includeCommentator ? 1 : 0}|${withWeather ? 1 : 0}`;
+  const cacheKey = `${season}|${getPubCacheVer()}|${allFx.length}|${viewerScope}|${qComp}|${qComps}|${incTeam}|${qTeam}|${qStatus}|${qRound}|${compact ? 1 : 0}|${includeCommentator ? 1 : 0}|${withWeather ? 1 : 0}`;
   const hit = _fixturesJsonCache.get(cacheKey, ttl);
   if (hit) return sendCachedJson(req, res, hit);
 
@@ -567,13 +592,7 @@ __srvCtx.app.get("/api/match/:id", async (req: any, res: any) => {
       const matchTime = f.gameTime || f.time || "17:00";
       let hasRich = Boolean(f.weather && __srvCtx.isValidRichWeather(f.weatherDetails) && !f.weatherDetails?.isStatistical);
       if (!hasRich && process.env.NODE_ENV !== "test") {
-        const realW = await __srvCtx.fetchRealMatchWeather(matchCity, matchDate, matchTime).catch(() => null);
-        if (realW && !realW.isStatistical && __srvCtx.isValidRichWeather(realW)) {
-          f.weather = realW.text;
-          f.weatherShort = realW.short;
-          f.weatherDetails = realW;
-          hasRich = true;
-        }
+        scheduleMatchWeatherRefresh(f, matchCity, matchDate, matchTime);
       }
       const stIdCtx = __srvCtx.resolveFixtureStadiumId(f);
       const stRecCtx = stIdCtx ? __srvCtx.findStadiumById(stIdCtx) : null;
@@ -615,13 +634,7 @@ __srvCtx.app.get("/api/match/:id", async (req: any, res: any) => {
     const matchTime = f.gameTime || f.time || "17:00";
     let hasRich = Boolean(f.weather && __srvCtx.isValidRichWeather(f.weatherDetails) && !f.weatherDetails?.isStatistical);
     if (!hasRich && process.env.NODE_ENV !== "test") {
-      const realW = await __srvCtx.fetchRealMatchWeather(matchCity, matchDate, matchTime).catch(() => null);
-      if (realW && !realW.isStatistical && __srvCtx.isValidRichWeather(realW)) {
-        f.weather = realW.text;
-        f.weatherShort = realW.short;
-        f.weatherDetails = realW;
-        hasRich = true;
-      }
+      scheduleMatchWeatherRefresh(f, matchCity, matchDate, matchTime);
     }
     const stIdCtx = __srvCtx.resolveFixtureStadiumId(f);
     const stRecCtx = stIdCtx ? __srvCtx.findStadiumById(stIdCtx) : null;
@@ -849,6 +862,13 @@ ${prevHistoryLines ? `\nУЖЕ ЗАДАННЫЕ ВОПРОСЫ И ТВОИ ОТ�
 });
 
 __srvCtx.app.get("/api/cup/structure", (req: any, res: any) => {
+  const allFx = Array.isArray(__srvCtx.db.fixtures) ? __srvCtx.db.fixtures : [];
+  const hasCupLive = allFx.some((f: any) => f && f.comp === "cup" && f.status === "live");
+  const ttl = hasCupLive ? 2000 : 60000;
+  const cacheKey = `${__srvCtx.S()}|${getPubCacheVer()}|${allFx.length}|${__srvCtx.db.cupState2026 ? 1 : 0}`;
+  const hit = _cupStructureJsonCache.get(cacheKey, ttl);
+  if (hit) return sendCachedJson(req, res, hit);
+
   if (!__srvCtx.db.cupState2026) __srvCtx.advanceCup();
   else if ((__srvCtx.pruneStaleCupFixtures?.() || 0) > 0) {
     __srvCtx.save(["fixtures", "lineups", "cupState2026"]);
@@ -861,11 +881,12 @@ __srvCtx.app.get("/api/cup/structure", (req: any, res: any) => {
   __srvCtx.recalculateCupGroups(__srvCtx.db.cupState2026, sFx);
   const motMap = __srvCtx.getMatchOfTheTourMap();
   const cupMatches = sFx.filter((f: any) => f.comp === "cup").map((f: any) => __srvCtx.pubFx(f, true, motMap));
-  res.json({
+  const payload = {
     state: __srvCtx.db.cupState2026,
     fixtures: cupMatches,
     teams: __srvCtx.db.teams.map(__srvCtx.pubTeamSummary)
-  });
+  };
+  return sendCachedJson(req, res, _cupStructureJsonCache.set(cacheKey, payload, hasCupLive));
 });
 
 __srvCtx.app.post("/api/presence/ping", (req: any, res: any) => {

@@ -1,11 +1,6 @@
 import { insertSafeHtml, setHtml } from "./safe_dom.ts";
 import { navigateApp } from "./router_utils.ts";
 import { createAdminModals } from './admin/admin_shared.ts';
-import { renderAdminMatchesDrawTab } from './admin/tab_matches_draw.ts';
-import { renderAdminClubsCommunityTab } from './admin/tab_clubs_community.ts';
-import { renderAdminSquadsOfficialsTab } from './admin/tab_squads_officials.ts';
-import { renderAdminTransfersBudgetTab } from './admin/tab_transfers_budget.ts';
-import { renderAdminAiSystemSettingsTab } from './admin/tab_ai_system_settings.ts';
 
 export function registerClientAdmin(__cliCtx: any) {
   Object.defineProperties(__cliCtx, {
@@ -103,14 +98,24 @@ export function registerClientAdmin(__cliCtx: any) {
 
     try {
       if (['matches', 'draw', 'internal', 'derbies', 'tournaments', 'friendly'].includes(__cliCtx.AT)) {
+        const { renderAdminMatchesDrawTab } = await import('./admin/tab_matches_draw.ts');
+        if (!isAlive()) return;
         await renderAdminMatchesDrawTab(rt);
       } else if (['clubs', 'platform_stats', 'participants', 'users_rating', 'bot_msg', 'stadiums', 'channels', 'tv'].includes(__cliCtx.AT)) {
+        const { renderAdminClubsCommunityTab } = await import('./admin/tab_clubs_community.ts');
+        if (!isAlive()) return;
         await renderAdminClubsCommunityTab(rt);
       } else if (['players', 'referees', 'commentators', 'coaches'].includes(__cliCtx.AT)) {
+        const { renderAdminSquadsOfficialsTab } = await import('./admin/tab_squads_officials.ts');
+        if (!isAlive()) return;
         await renderAdminSquadsOfficialsTab(rt);
       } else if (['transfers', 'budget'].includes(__cliCtx.AT)) {
+        const { renderAdminTransfersBudgetTab } = await import('./admin/tab_transfers_budget.ts');
+        if (!isAlive()) return;
         await renderAdminTransfersBudgetTab(rt);
       } else {
+        const { renderAdminAiSystemSettingsTab } = await import('./admin/tab_ai_system_settings.ts');
+        if (!isAlive()) return;
         await renderAdminAiSystemSettingsTab(rt);
       }
     } catch (err: any) {

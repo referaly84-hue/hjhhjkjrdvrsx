@@ -77,6 +77,7 @@ export function registerWeatherScoutsModule(__srvCtx: any) {
     pushForeignScoutDecision: { enumerable: true, configurable: true, get: () => pushForeignScoutDecision },
     recalculateCupGroups: { enumerable: true, configurable: true, get: () => recalculateCupGroups },
     resolveFlyeroApiKey: { enumerable: true, configurable: true, get: () => resolveFlyeroApiKey },
+    invalidateProviderKeyCaches: { enumerable: true, configurable: true, get: () => invalidateProviderKeyCaches },
     resolveForeignLoanMeta: { enumerable: true, configurable: true, get: () => resolveForeignLoanMeta },
     resolveLinkniSellCode: { enumerable: true, configurable: true, get: () => resolveLinkniSellCode },
     resolveMgramApiKey: { enumerable: true, configurable: true, get: () => resolveMgramApiKey },
@@ -2996,6 +2997,13 @@ function extractLinkniSellCodeFromObj(obj: any): string {
   return "";
 }
 
+var PROVIDER_KEY_CACHE_TTL_MS = 5000;
+var _flyeroKeyCache: { at: number; value: string } | null = null;
+var _mgramKeyCache: { at: number; value: string } | null = null;
+function invalidateProviderKeyCaches() {
+  _flyeroKeyCache = null;
+  _mgramKeyCache = null;
+}
 function resolveFlyeroApiKey(): string {
   const fromEnv = __srvCtx.cleanSecretKeyValue(
     process.env.FLYERO_API_KEY ||
@@ -3008,6 +3016,10 @@ function resolveFlyeroApiKey(): string {
   const sec = __srvCtx.readSecretsFile();
   const fromSec = extractFlyeroKeyFromObj(sec);
   if (fromSec) return fromSec;
+  const now = Date.now();
+  if (_flyeroKeyCache && now - _flyeroKeyCache.at < PROVIDER_KEY_CACHE_TTL_MS) {
+    return _flyeroKeyCache.value;
+  }
 
   const secretPaths: string[] = [];
   const pushPath = (d: string) => {
@@ -3114,26 +3126,36 @@ function resolveFlyeroApiKey(): string {
       const st = fs3.statSync(target);
       if (st.isFile()) {
         const val = readFlyeroFromFile(target);
-        if (val) return val;
+        if (val) {
+          _flyeroKeyCache = { at: now, value: val };
+          return val;
+        }
         continue;
       }
       if (!st.isDirectory()) continue;
       for (const name of priorityFiles) {
         const val = readFlyeroFromFile(path3.join(target, name));
-        if (val) return val;
+        if (val) {
+          _flyeroKeyCache = { at: now, value: val };
+          return val;
+        }
       }
       if (target.endsWith(`${path3.sep}secret`) || path3.basename(target) === "secret" || target.endsWith(`${path3.sep}secrets`) || path3.basename(target) === "secrets") {
         const entries = fs3.readdirSync(target);
         for (const entry of entries) {
           if (priorityFiles.includes(entry) || entry.endsWith(".example") || entry.startsWith("README")) continue;
           const val = readFlyeroFromFile(path3.join(target, entry));
-          if (val) return val;
+          if (val) {
+            _flyeroKeyCache = { at: now, value: val };
+            return val;
+          }
         }
       }
     } catch (err: any) {
       console.warn("[Secrets] Failed to inspect Flyero secret candidate:", err?.message || err);
     }
   }
+  _flyeroKeyCache = { at: now, value: "" };
   return "";
 }
 
@@ -3148,6 +3170,10 @@ function resolveMgramApiKey(): string {
   const sec = __srvCtx.readSecretsFile();
   const fromSec = extractMgramKeyFromObj(sec);
   if (fromSec) return fromSec;
+  const now = Date.now();
+  if (_mgramKeyCache && now - _mgramKeyCache.at < PROVIDER_KEY_CACHE_TTL_MS) {
+    return _mgramKeyCache.value;
+  }
 
   const secretPaths: string[] = [];
   const pushPath = (d: string) => {
@@ -3251,26 +3277,36 @@ function resolveMgramApiKey(): string {
       const st = fs3.statSync(target);
       if (st.isFile()) {
         const val = readMgramFromFile(target);
-        if (val) return val;
+        if (val) {
+          _mgramKeyCache = { at: now, value: val };
+          return val;
+        }
         continue;
       }
       if (!st.isDirectory()) continue;
       for (const name of priorityFiles) {
         const val = readMgramFromFile(path3.join(target, name));
-        if (val) return val;
+        if (val) {
+          _mgramKeyCache = { at: now, value: val };
+          return val;
+        }
       }
       if (target.endsWith(`${path3.sep}secret`) || path3.basename(target) === "secret" || target.endsWith(`${path3.sep}secrets`) || path3.basename(target) === "secrets") {
         const entries = fs3.readdirSync(target);
         for (const entry of entries) {
           if (priorityFiles.includes(entry) || entry.endsWith(".example") || entry.startsWith("README")) continue;
           const val = readMgramFromFile(path3.join(target, entry));
-          if (val) return val;
+          if (val) {
+            _mgramKeyCache = { at: now, value: val };
+            return val;
+          }
         }
       }
     } catch (err: any) {
       console.warn("[Secrets] Failed to inspect Mgram secret candidate:", err?.message || err);
     }
   }
+  _mgramKeyCache = { at: now, value: "" };
   return "";
 }
 

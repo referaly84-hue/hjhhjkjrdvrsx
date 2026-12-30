@@ -397,22 +397,60 @@ __srvCtx.app.get("/api/admin/overview", __srvCtx.admin, async (req, res) => {
     mistralActive: __srvCtx.getEffectiveMistralModel(),
     openrouter: __srvCtx.HARDCODED.openrouterModel
   };
-  const rosterCounts = new Map<string, number>();
+  const playersByTeam = new Map<string, any[]>();
+  const abroadSet = new Set<string>();
   const allPlayers = Array.isArray(__srvCtx.db.players) ? __srvCtx.db.players : [];
   for (let i = 0; i < allPlayers.length; i++) {
-    const tid = allPlayers[i]?.teamId;
-    if (tid) rosterCounts.set(tid, (rosterCounts.get(tid) || 0) + 1);
+    const p = allPlayers[i];
+    if (!p) continue;
+    const tid = p.teamId;
+    if (tid) {
+      let arr = playersByTeam.get(tid);
+      if (!arr) {
+        arr = [];
+        playersByTeam.set(tid, arr);
+      }
+      arr.push(p);
+    }
+    const abroad = String(p.abroadClub || "").trim();
+    if (abroad) abroadSet.add(abroad);
   }
+  const fastSquadCount = (t: any) => {
+    if (__srvCtx.ntTypeOfTid?.(t.id)) return __srvCtx.squadOf(t.id).length;
+    const ids = __srvCtx.db.squads?.[t.id];
+    let regCount = 0;
+    const seen = new Set<string>();
+    if (Array.isArray(ids)) {
+      for (let i = 0; i < ids.length; i++) {
+        const p = __srvCtx.player(ids[i]);
+        if (p && p.teamId === t.id) {
+          regCount++;
+          seen.add(p.id);
+        }
+      }
+    }
+    if (regCount < 11 && !__srvCtx.isClubOwned?.(t.id)) {
+      const isExtended = !!(t.comp === "europe" || t.national || t.nationalForeign || t.comp === "national" || t.comp === "national_u21");
+      const squadMax = isExtended ? 80 : Math.min(28, __srvCtx.db?.settings?.squadMax || 28);
+      const roster = playersByTeam.get(t.id) || [];
+      let extraCount = 0;
+      for (let i = 0; i < roster.length; i++) {
+        if (roster[i] && !seen.has(roster[i].id)) extraCount++;
+      }
+      return Math.min(squadMax, regCount + extraCount);
+    }
+    return regCount;
+  };
   res.json({
     teams: __srvCtx.db.teams.map((t) => ({
       ...__srvCtx.pubTeam(t, true),
-      roster: rosterCounts.get(t.id) || 0,
-      squad: __srvCtx.squadOf(t.id).length,
+      roster: playersByTeam.get(t.id)?.length || 0,
+      squad: fastSquadCount(t),
       submitted: !!(__srvCtx.db.settings.squadSubmissions?.[t.id]?.season === curSeason && Array.isArray(__srvCtx.db.squads[t.id])),
       code: t.code
     })),
     foreignClubPresets: __srvCtx.FOREIGN_CLUBS.map((c) => ({ id: c.id, name: c.name, country: c.country, league: c.league, flag: c.flag })),
-    abroadPoolNames: [...new Set(allPlayers.map((p) => String(p.abroadClub || "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "ru")),
+    abroadPoolNames: [...abroadSet].sort((a, b) => a.localeCompare(b, "ru")),
     stadiumsCount: (__srvCtx.db.stadiums || []).length,
     comps: getOfficialTechDefeatComps(),
     transferWindow: __srvCtx.getTransferWindowState(),

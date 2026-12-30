@@ -226,9 +226,12 @@ function getSecretsCandidatePaths(): string[] {
 var SECRETS_LOOKUP_TTL_MS = 2000;
 var _resolvedSecretsPathCache: { at: number; path: string } | null = null;
 var _dbUrlCache: { at: number; value: string } | null = null;
+var _lastSecretsStatCheckAt = 0;
 function invalidateSecretsLookupCache() {
   _resolvedSecretsPathCache = null;
   _dbUrlCache = null;
+  _lastSecretsStatCheckAt = 0;
+  __srvCtx.invalidateProviderKeyCaches?.();
 }
 function readDbUrlFromSecrets(force = false) {
   const now = Date.now();
@@ -1891,11 +1894,19 @@ function readSecretsFromEnvJson(): any | null {
   return null;
 }
 function readSecretsFile() {
+  const now = Date.now();
   const target = resolveSecretsFilePath();
+  if (_lastSecretsStatCheckAt > 0 && now - _lastSecretsStatCheckAt < SECRETS_LOOKUP_TTL_MS && __srvCtx._secCache.path === target && __srvCtx._secCache.stamp) {
+    if (hasPopulatedSecretsObj(__srvCtx._secCache.data)) return __srvCtx._secCache.data;
+    const envSecCached = readSecretsFromEnvJson();
+    if (envSecCached) return { ...__srvCtx._secCache.data, ...envSecCached };
+    return __srvCtx._secCache.data;
+  }
   try {
     if (isRegularFile(target)) {
       const st = __srvCtx.fs3.statSync(target);
       const stamp = `${st.mtimeMs}:${st.size}`;
+      _lastSecretsStatCheckAt = now;
       if (stamp !== __srvCtx._secCache.stamp || target !== __srvCtx._secCache.path) {
         const raw = __srvCtx.fs3.readFileSync(target, "utf8").replace(/^\uFEFF/, "").trim();
         let parsed: any = {};
@@ -1993,10 +2004,15 @@ function saveSecretsFile(updates: any) {
 function syncSecretsFromDisk(force = false) {
   try {
     if (force) invalidateSecretsLookupCache();
+    const now = Date.now();
+    if (!force && _lastSecretsStatCheckAt > 0 && now - _lastSecretsStatCheckAt < SECRETS_LOOKUP_TTL_MS) {
+      return false;
+    }
     const target = resolveSecretsFilePath(force);
     if (!isRegularFile(target)) return false;
     const st = __srvCtx.fs3.statSync(target);
     const stamp = `${st.mtimeMs}:${st.size}`;
+    _lastSecretsStatCheckAt = now;
     if (!force && stamp === lastSecretsStamp) return false;
     lastSecretsStamp = stamp;
     const sec = readSecretsFile();
