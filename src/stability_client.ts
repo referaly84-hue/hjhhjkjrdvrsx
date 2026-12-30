@@ -38,7 +38,7 @@ const sentTimestamps: number[] = [];
 const MAX_REPORTS_PER_MIN = 8;
 let subTab: "incidents" | "backups" | "alerts" = "incidents";
 let filterStatus: "active" | "all" | "resolved" = "active";
-let filterSource: "all" | "auth" | "frontend" | "generation" | "backend" | "database" | "watchdog" = "all";
+let filterSource: "all" | "auth" | "frontend" | "backend" | "database" | "watchdog" = "all";
 
 function getAppVersion(): string {
   try {
@@ -248,7 +248,6 @@ function ensureCss() {
 const SOURCE_LABELS: Record<string, string> = {
   auth: "🔐 Вход",
   frontend: "🌐 Фронт",
-  generation: "⚽ Генерация",
   backend: "⚙️ Бэкенд",
   database: "🗄 БД",
   watchdog: "⏱ Сторож",
@@ -282,7 +281,6 @@ async function renderAdminStabilityTab(
 
   const m = data.metrics || {};
   const loginM = m.login || {};
-  const genM = m.generation || {};
   const apiM = m.api || {};
   const bootM = m.boot || {};
   const counts = data.counts || { open: 0, critical: 0 };
@@ -314,11 +312,6 @@ async function renderAdminStabilityTab(
         <div class="stb-kpi-lbl">Вход игроков (код + Telegram)</div>
         <div class="stb-kpi-val">${loginM.success || 0} <span style="font-size:13px;font-weight:600;color:var(--muted)">/ ${loginM.attempts || 0}</span></div>
         <div class="stb-kpi-sub">Зависаний: <b>${(loginM.hangs || 0) + (loginM.tgAuthHangs || 0)}</b> · Сбоев: <b>${(loginM.errors || 0) + (loginM.tgAuthErrors || 0)}</b> · Ср. ${loginM.avgMs || 0} мс</div>
-      </div>
-      <div class="stb-kpi" style="${genM.allKeysBlocked || genM.stuckCount > 0 ? "border-color:#fca5a5;background:#fef2f2" : ""}">
-        <div class="stb-kpi-lbl">Генерация матчей</div>
-        <div class="stb-kpi-val">${genM.success || 0} <span style="font-size:13px;font-weight:600;color:${genM.failed > 0 ? "#b91c1c" : "var(--muted)"}">(${genM.failed || 0} сбоев)</span></div>
-        <div class="stb-kpi-sub">Очередь: ${genM.queued || 0} · В работе: ${genM.running || 0} · Зависло: <b>${genM.stuckCount || 0}</b> · Fallback: ${genM.fallbacks || 0}</div>
       </div>
       <div class="stb-kpi">
         <div class="stb-kpi-lbl">Бэкапы и база (${data.pgActive ? "PostgreSQL" : "локальное хранилище"})</div>
@@ -352,7 +345,6 @@ async function renderAdminStabilityTab(
             <select id="stb_filt_source" style="width:auto">
               <option value="all" ${filterSource === "all" ? "selected" : ""}>Все источники</option>
               <option value="auth" ${filterSource === "auth" ? "selected" : ""}>🔐 Вход и Telegram</option>
-              <option value="generation" ${filterSource === "generation" ? "selected" : ""}>⚽ Генерация матчей</option>
               <option value="frontend" ${filterSource === "frontend" ? "selected" : ""}>🌐 Фронтенд (браузер)</option>
               <option value="backend" ${filterSource === "backend" ? "selected" : ""}>⚙️ Бэкенд / API</option>
               <option value="database" ${filterSource === "database" ? "selected" : ""}>🗄 База данных</option>
@@ -480,7 +472,7 @@ async function renderAdminStabilityTab(
       <div class="panel">
         <h3 style="margin:0 0 8px">🔔 Уведомления администратору в Telegram</h3>
         <p class="small muted" style="margin:0 0 12px">
-          Как только у кого-то из игроков зависнет вход (по коду или через Telegram), не загрузится интерфейс или упадёт генерация матча — бот мгновенно пришлёт алерт в личку указанным администраторам (с защитой от спама дублями).
+          Как только у кого-то из игроков зависнет вход (по коду или через Telegram), не загрузится интерфейс или произойдёт сбой сервера/БД — бот мгновенно пришлёт алерт в личку указанным администраторам (с защитой от спама дублями).
         </p>
         <div class="row" style="gap:12px;flex-wrap:wrap;margin-bottom:10px">
           <div style="flex:1;min-width:260px">
@@ -505,7 +497,7 @@ async function renderAdminStabilityTab(
           <div style="flex:1;min-width:180px">
             <label>Минимальный уровень для Telegram</label>
             <select id="stb_min_sev">
-              <option value="critical" ${st.minSeverity === "critical" ? "selected" : ""}>🚨 Только критические (вход, генерация, БД)</option>
+              <option value="critical" ${st.minSeverity === "critical" ? "selected" : ""}>🚨 Только критические (вход, БД, сбои сервера)</option>
               <option value="error" ${st.minSeverity === "error" || !st.minSeverity ? "selected" : ""}>⚠️ Ошибки и критические (рекомендуется)</option>
               <option value="warn" ${st.minSeverity === "warn" ? "selected" : ""}>🟡 Все, включая предупреждения</option>
             </select>

@@ -4548,11 +4548,6 @@ async function runMatch(id: string, opts: { manual?: boolean } = {}) {
       });
       if (!stillValid()) return;
       globalAutoRetryCooldownUntil = 0;
-      __srvCtx.stabilityCtrl?.recordGenerationSuccess({
-        fixture: f,
-        ms: Date.now() - genStartedAt,
-        fallback: !!fallback,
-      });
       if (light) {
         f.pos = events.length;
         if (note) f.note = note;
@@ -4640,15 +4635,6 @@ async function runMatch(id: string, opts: { manual?: boolean } = {}) {
         }
       }
       persistFixtureFast(f);
-      __srvCtx.stabilityCtrl?.recordGenerationFailure({
-        fixture: f,
-        errText,
-        rawError: rawErrStr,
-        allProvidersBlocked: allProvidersBlockedNow,
-        quotaOrAuth: isQuotaOrAuth,
-        systemUnready: isSystemUnready,
-        temporaryCooldown: isTemporaryCooldown,
-      });
     }
   });
   } finally {

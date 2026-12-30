@@ -5,7 +5,7 @@ import crypto from "crypto";
 import type { Express, Request, Response, NextFunction } from "express";
 
 export type IncidentSeverity = "critical" | "error" | "warn";
-export type IncidentSource = "frontend" | "backend" | "generation" | "auth" | "database" | "watchdog";
+export type IncidentSource = "frontend" | "backend" | "auth" | "database" | "watchdog";
 export type IncidentStatus = "open" | "ack" | "resolved";
 export type BackupTriggerType = "pre_tour" | "pre_update" | "manual" | "pre_restore";
 
@@ -242,16 +242,6 @@ export function createStabilityController(ctx: StabilityContext) {
       lastErrorAt: 0,
       lastHangAt: 0,
     },
-    generation: {
-      started: 0,
-      success: 0,
-      failed: 0,
-      fallbacks: 0,
-      stuckDetected: 0,
-      authBlockedCount: 0,
-      totalMs: 0,
-      lastErrorAt: 0,
-    },
     api: {
       requests: 0,
       errors5xx: 0,
@@ -298,34 +288,15 @@ export function createStabilityController(ctx: StabilityContext) {
     return { token, chatIds };
   }
 
-  const SQUAD_MISSING_RE = /нет\s+игроков|недостаточно.{0,30}игроков|состав.{0,20}пуст|заявк.{0,20}пуст/i;
-  const TEMP_AI_RE = /временная\s+пауза\s+ключей|high\s+demand|\bUNAVAILABLE\b|лимит\s+запросов\s*\/\s*перегрузка/i;
-  const QUOTA_AUTH_RE = /\b429\b|RESOURCE_EXHAUSTED|quota\s+exceeded|превышена\s+квота|\b401\b|\b403\b|leaked|api[- ]?key/i;
+  const LEGACY_GEN_CATEGORIES = new Set(["stuck_generating", "queue_stalled", "all_ai_keys_blocked", "generation_failed", "generation_fallback", "ai_temporary_cooldown", "ai_quota_or_auth", "squad_missing_players"]);
 
-  function reclassifyIncidentIfNeeded(inc: StabilityIncident): boolean {
-    if (!inc || inc.source !== "generation") return false;
-    if (inc.category === "all_ai_keys_blocked" || inc.category === "generation_fallback") return false;
-    const text = `${inc.message || ""} ${inc.details?.raw || ""}`;
-    let changed = false;
-    if (SQUAD_MISSING_RE.test(text)) {
-      if (inc.category !== "squad_missing_players") { inc.category = "squad_missing_players"; changed = true; }
-      if (inc.severity !== "warn") { inc.severity = "warn"; changed = true; }
-      if (inc.title && inc.title.startsWith("Сбой генерации матча:")) {
-        inc.title = inc.title.replace("Сбой генерации матча:", "Недостаточно игроков для матча:");
-        changed = true;
-      }
-      if (inc.fingerprint && inc.fingerprint.startsWith("gen:fail:")) {
-        inc.fingerprint = inc.fingerprint.replace("gen:fail:", "gen:squad:");
-        changed = true;
-      }
-    } else if (TEMP_AI_RE.test(text) && !QUOTA_AUTH_RE.test(text)) {
-      if (inc.category !== "ai_temporary_cooldown") { inc.category = "ai_temporary_cooldown"; changed = true; }
-      if (inc.severity !== "warn") { inc.severity = "warn"; changed = true; }
-    } else if (QUOTA_AUTH_RE.test(text)) {
-      if (inc.category !== "ai_quota_or_auth") { inc.category = "ai_quota_or_auth"; changed = true; }
-      if (inc.severity !== "error") { inc.severity = "error"; changed = true; }
-    }
-    return changed;
+  function isLegacyGenerationIncident(inc: any): boolean {
+    if (!inc) return false;
+    if (inc.source === "generation") return true;
+    const fp = String(inc.fingerprint || "");
+    if (fp.startsWith("gen:") || fp.startsWith("wd:stuck_gen:") || fp === "wd:queue_stalled") return true;
+    if (LEGACY_GEN_CATEGORIES.has(String(inc.category || ""))) return true;
+    return false;
   }
 
   function loadDiskIncidents() {
@@ -334,18 +305,12 @@ export function createStabilityController(ctx: StabilityContext) {
       if (!fs.existsSync(incidentsFile)) return;
       const parsed = JSON.parse(fs.readFileSync(incidentsFile, "utf8"));
       if (Array.isArray(parsed?.incidents)) {
-        let dirty = false;
         const filtered: StabilityIncident[] = [];
         for (const inc of parsed.incidents.slice(0, MAX_INCIDENTS)) {
-          if (reclassifyIncidentIfNeeded(inc)) dirty = true;
-          if (inc?.source === "generation" && inc?.category === "ai_temporary_cooldown") {
-            dirty = true;
-            continue;
-          }
+          if (isLegacyGenerationIncident(inc)) continue;
           filtered.push(inc);
         }
         incidents = filtered;
-        if (dirty) saveDiskIncidentsSoon();
       }
     } catch (err: any) {
       console.warn("[Stability] Failed to load monitor_incidents.json:", err?.message || err);
@@ -462,10 +427,10 @@ export function createStabilityController(ctx: StabilityContext) {
       if (Array.isArray(rInc?.rows) && rInc.rows.length > 0) {
         const byFp = new Map<string, StabilityIncident>();
         for (const item of rInc.rows.map((x: any) => x.data).filter(Boolean)) {
-          if (item?.fingerprint) byFp.set(item.fingerprint, item);
+          if (item?.fingerprint && !isLegacyGenerationIncident(item)) byFp.set(item.fingerprint, item);
         }
         for (const localItem of incidents) {
-          if (!localItem?.fingerprint) continue;
+          if (!localItem?.fingerprint || isLegacyGenerationIncident(localItem)) continue;
           const prev = byFp.get(localItem.fingerprint);
           if (!prev || localItem.lastAt > prev.lastAt) byFp.set(localItem.fingerprint, localItem);
         }
@@ -520,7 +485,6 @@ export function createStabilityController(ctx: StabilityContext) {
     const srcMap: Record<IncidentSource, string> = {
       auth: "Вход / авторизация",
       frontend: "Фронтенд (браузер)",
-      generation: "Генерация матчей",
       backend: "Бэкенд / API",
       database: "База данных",
       watchdog: "Сторожевой таймер",
@@ -672,98 +636,6 @@ export function createStabilityController(ctx: StabilityContext) {
     return true;
   }
 
-  function recordGenerationFailure(opts: {
-    fixture?: any;
-    errText: string;
-    rawError?: string;
-    allProvidersBlocked?: boolean;
-    quotaOrAuth?: boolean;
-    systemUnready?: boolean;
-    temporaryCooldown?: boolean;
-  }) {
-    const f = opts.fixture;
-    const matchLabel = f ? `${ctx.tn(f.home)} — ${ctx.tn(f.away)}` : "Неизвестный матч";
-    const comp = f ? ctx.compName(f.comp) : "";
-    const combinedText = `${opts.errText || ""} ${opts.rawError || ""}`;
-    const isSquadMissing = Boolean(opts.systemUnready || SQUAD_MISSING_RE.test(combinedText));
-    const isAllBlocked = !isSquadMissing && Boolean(opts.allProvidersBlocked);
-    const isTempCooldown = !isSquadMissing && !isAllBlocked && Boolean(opts.temporaryCooldown || (TEMP_AI_RE.test(combinedText) && !QUOTA_AUTH_RE.test(combinedText)));
-    if (isTempCooldown) return;
-    const isQuotaOrAuth = !isSquadMissing && !isAllBlocked && Boolean(opts.quotaOrAuth || QUOTA_AUTH_RE.test(combinedText));
-
-    metrics.generation.failed++;
-    metrics.generation.lastErrorAt = Date.now();
-    if (isAllBlocked) metrics.generation.authBlockedCount++;
-
-    const sev: IncidentSeverity = isSquadMissing
-      ? "warn"
-      : isAllBlocked
-        ? "critical"
-        : "error";
-    const category = isSquadMissing
-      ? "squad_missing_players"
-      : isAllBlocked
-        ? "all_ai_keys_blocked"
-        : isQuotaOrAuth
-          ? "ai_quota_or_auth"
-          : "generation_failed";
-    const title = isSquadMissing
-      ? `Недостаточно игроков для матча: ${matchLabel}`
-      : isAllBlocked
-        ? "Все ключи нейросети заблокированы"
-        : isQuotaOrAuth
-          ? `Квота / доступ к ИИ: ${matchLabel}`
-          : `Сбой генерации матча: ${matchLabel}`;
-    const fpPrefix = isSquadMissing
-      ? "gen:squad"
-      : isQuotaOrAuth
-        ? "gen:quota"
-        : "gen:fail";
-    recordIncident({
-      severity: sev,
-      source: "generation",
-      category,
-      title,
-      message: opts.errText || opts.rawError || "Не удалось сгенерировать матч",
-      fingerprint: isAllBlocked ? "gen:all_ai_keys_blocked" : `${fpPrefix}:${f?.id || safeSlug(opts.errText)}`,
-      details: {
-        fixtureId: f?.id || "",
-        fixtureLabel: matchLabel,
-        comp,
-        round: f ? ctx.roundLabel(f) : "",
-        autoRetries: f?.autoRetries || 0,
-        raw: opts.rawError ? redactSensitiveText(opts.rawError, 240) : "",
-      },
-    });
-  }
-
-  function recordGenerationSuccess(opts: { fixture?: any; ms?: number; fallback?: boolean }) {
-    metrics.generation.success++;
-    if (opts.ms && opts.ms > 0) metrics.generation.totalMs += opts.ms;
-    if (opts.fixture?.id) {
-      resolveIncidentByFingerprint(`wd:stuck_gen:${opts.fixture.id}`);
-    }
-    if (opts.fallback) {
-      metrics.generation.fallbacks++;
-      const f = opts.fixture;
-      const matchLabel = f ? `${ctx.tn(f.home)} — ${ctx.tn(f.away)}` : "Матч";
-      recordIncident({
-        severity: "warn",
-        source: "generation",
-        category: "generation_fallback",
-        title: `Частичная генерация матча (неполный ответ ИИ): ${matchLabel}`,
-        message: "Нейросеть не вернула полный ответ на один из отрезков — проверьте настройки ключей и квоты",
-        fingerprint: `gen:fallback:${f?.id || "global"}`,
-        details: {
-          fixtureId: f?.id || "",
-          fixtureLabel: matchLabel,
-          comp: f ? ctx.compName(f.comp) : "",
-          round: f ? ctx.roundLabel(f) : "",
-        },
-      });
-    }
-  }
-
   function recordDatabaseError(contextLabel: string, err: any) {
     const msg = redactSensitiveText(err?.message || err || "Ошибка БД", 300);
     recordIncident({
@@ -789,10 +661,6 @@ export function createStabilityController(ctx: StabilityContext) {
       fingerprint: `proc:${kind}:${msg.slice(0, 60)}`,
       details: { stack },
     });
-  }
-
-  function safeSlug(s: string): string {
-    return String(s || "").replace(/[^a-zA-Z0-9а-яА-Я_-]+/g, "_").slice(0, 40);
   }
 
   function requestMonitorMiddleware(req: Request, res: Response, next: NextFunction) {
@@ -869,81 +737,9 @@ export function createStabilityController(ctx: StabilityContext) {
 
   function runWatchdogTick() {
     try {
-      const db = ctx.getDb();
-      if (!db || !Array.isArray(db.fixtures)) return;
       const now = Date.now();
-      const curSeason = ctx.S();
-
-      // Reclaim orphaned or hung local generations first so recovered matches do not spam critical alerts.
+      // Keep silent reclamation of orphaned/hung local match jobs without logging them into Stability.
       ctx.reclaimStaleMatches?.(now);
-
-      const activeStuckFps = new Set<string>();
-      for (const f of db.fixtures) {
-        if (!f || (f.season && f.season !== curSeason)) continue;
-        if (f.status === "generating" && !f.hold) {
-          const lastBeat = Math.max(Number(f._ownerAt || 0), Number(f.genProgress?.updatedAt || 0));
-          const chunkBeat = Number(f.genProgress?.chunkStartedAt || lastBeat || 0);
-          const beatStale = lastBeat > 0 && now - lastBeat > 4 * 60 * 1000;
-          const chunkStale = chunkBeat > 0 && now - chunkBeat > 8 * 60 * 1000;
-          if (beatStale || chunkStale) {
-            metrics.generation.stuckDetected++;
-            const matchLabel = `${ctx.tn(f.home)} — ${ctx.tn(f.away)}`;
-            const staleRef = beatStale ? lastBeat : chunkBeat;
-            const staleMin = Math.round((now - staleRef) / 60000);
-            const fp = `wd:stuck_gen:${f.id}`;
-            activeStuckFps.add(fp);
-            recordIncident({
-              severity: "critical",
-              source: "watchdog",
-              category: "stuck_generating",
-              title: `Зависла генерация матча: ${matchLabel}`,
-              message: `Матч в статусе «generating» уже ${staleMin} мин. без обновления прогресса`,
-              fingerprint: fp,
-              details: {
-                fixtureId: f.id,
-                fixtureLabel: matchLabel,
-                comp: ctx.compName(f.comp),
-                round: ctx.roundLabel(f),
-                staleMinutes: staleMin,
-              },
-            });
-          }
-        }
-      }
-
-      for (const inc of incidents) {
-        if (inc.status !== "resolved" && inc.fingerprint.startsWith("wd:stuck_gen:") && !activeStuckFps.has(inc.fingerprint)) {
-          resolveIncidentByFingerprint(inc.fingerprint);
-        }
-      }
-
-      if (ctx.getQueueLength() > 0 && ctx.getRunningCount() === 0) {
-        recordIncident({
-          severity: "critical",
-          source: "watchdog",
-          category: "queue_stalled",
-          title: "Очередь генерации матчей остановилась",
-          message: `В очереди ${ctx.getQueueLength()} матч(ей), но активных воркеров 0`,
-          fingerprint: "wd:queue_stalled",
-          details: { queueLength: ctx.getQueueLength() },
-        });
-      } else {
-        resolveIncidentByFingerprint("wd:queue_stalled");
-      }
-
-      if (ctx.areAllProvidersAuthBlocked(now)) {
-        const dueScheduled = db.fixtures.some((f: any) => f && f.status === "scheduled" && !f.noAuto && f.date);
-        if (dueScheduled) {
-          recordIncident({
-            severity: "critical",
-            source: "watchdog",
-            category: "all_ai_keys_blocked",
-            title: "Все ключи ИИ заблокированы (401/403)",
-            message: "Автозапуск матчей приостановлен до обновления API-ключей",
-            fingerprint: "gen:all_ai_keys_blocked",
-          });
-        }
-      }
     } catch (e: any) {
       console.error("[Stability watchdog]", e?.message || e);
     }
@@ -1566,19 +1362,10 @@ export function createStabilityController(ctx: StabilityContext) {
     });
 
     app.get("/api/admin/stability/overview", ctx.admin, (req: any, res: Response) => {
-      const db = ctx.getDb();
       const st = getSettings();
       const counts = getOpenCounts();
       const { token, chatIds } = resolveAlertTargets();
       const loginAvgMs = metrics.login.attempts ? Math.round(metrics.login.totalMs / metrics.login.attempts) : 0;
-      const genAvgMs = metrics.generation.success ? Math.round(metrics.generation.totalMs / metrics.generation.success) : 0;
-      const nowOv = Date.now();
-      const stuckGenCount = (db?.fixtures || []).filter((f: any) => {
-        if (!f || f.status !== "generating" || f.hold) return false;
-        const lastBeat = Math.max(Number(f._ownerAt || 0), Number(f.genProgress?.updatedAt || 0));
-        const chunkBeat = Number(f.genProgress?.chunkStartedAt || lastBeat || 0);
-        return (lastBeat > 0 && nowOv - lastBeat > 4 * 60 * 1000) || (chunkBeat > 0 && nowOv - chunkBeat > 8 * 60 * 1000);
-      }).length;
 
       res.json({
         ok: 1,
@@ -1589,14 +1376,6 @@ export function createStabilityController(ctx: StabilityContext) {
         metrics: {
           uptimeSec: Math.round((Date.now() - metrics.startedAt) / 1000),
           login: { ...metrics.login, avgMs: loginAvgMs },
-          generation: {
-            ...metrics.generation,
-            avgMs: genAvgMs,
-            running: ctx.getRunningCount(),
-            queued: ctx.getQueueLength(),
-            stuckCount: stuckGenCount,
-            allKeysBlocked: ctx.areAllProvidersAuthBlocked(),
-          },
           api: metrics.api,
           boot: metrics.boot,
         },
@@ -1681,7 +1460,7 @@ export function createStabilityController(ctx: StabilityContext) {
       }
       const msg = [
         `🛡️ <b>VRPL · Тест мониторинга стабильности</b>`,
-        `Уведомления о зависаниях входа, ошибках на фронте/бэке и сбоях генерации матчей работают исправно.`,
+        `Уведомления о зависаниях входа, ошибках на фронте/бэке и сбоях БД работают исправно.`,
         `Версия: <code>${ctx.esc(ctx.getAppVersion())}</code> · БД: <b>${ctx.getPgActive() ? "PostgreSQL" : "локальное хранилище"}</b>`,
       ].join("\n");
       const results: any[] = [];
@@ -1761,8 +1540,6 @@ export function createStabilityController(ctx: StabilityContext) {
     registerRoutes,
     requestMonitorMiddleware,
     recordIncident,
-    recordGenerationFailure,
-    recordGenerationSuccess,
     recordDatabaseError,
     recordProcessError,
     ensurePreTourBackup,

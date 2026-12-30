@@ -401,9 +401,9 @@ const BASE_APP_VERSION = (() => {
   try {
     const pkgPath = path3.resolve(path3.dirname(fileURLToPath(import.meta.url)), "package.json");
     const pkg = JSON.parse(fs3.readFileSync(pkgPath, "utf8"));
-    return String(pkg?.version || "1.1.5");
+    return String(pkg?.version || "1.1.6");
   } catch {
-    return "1.1.5";
+    return "1.1.6";
   }
 })();
 
@@ -1460,12 +1460,6 @@ function runAutoStartTick() {
           ? `В составе команды «${missingName}» нет игроков для проведения матча.`
           : `В составе команды «${missingName}» недостаточно игроков для проведения матча (${missingLen} из ${minPlayers}).`;
         fixturesChanged = true;
-        stabilityCtrl?.recordGenerationFailure({
-          fixture: f,
-          errText: f.err,
-          rawError: f.err,
-          systemUnready: true,
-        });
         continue;
       }
     }
