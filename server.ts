@@ -2244,6 +2244,15 @@ stabilityCtrl = createStabilityController({
   getAppVersion: () => getAppVersion(),
   getSiteUrl: () => String(db?.settings?.siteUrl || process.env.APP_URL || "").trim().replace(/\/+$/, ""),
   reclaimStaleMatches: (now?: number) => __srvCtx.reclaimStaleMatches?.(now) ?? 0,
+  getPgPoolStats: () => {
+    const p = __srvCtx.pool;
+    if (!p) return null;
+    return {
+      total: Number(p.totalCount ?? 0),
+      idle: Number(p.idleCount ?? 0),
+      waiting: Number(p.waitingCount ?? 0),
+    };
+  },
 });
 
 stabilityCtrl.registerRoutes(app);

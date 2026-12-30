@@ -66,14 +66,16 @@ export function registerAdsCoreRoutes(app: Express, ctx: AdServerContext) {
 
   async function getCachedAdsgramSdk(forceRefresh = false): Promise<string> {
     const now = Date.now();
-    if (!forceRefresh && cachedAdsgramSdkJs && now - cachedAdsgramSdkAt < ADSGRAM_SDK_TTL_MS) {
+    const hasFresh = !forceRefresh && cachedAdsgramSdkJs && now - cachedAdsgramSdkAt < ADSGRAM_SDK_TTL_MS;
+    if (hasFresh) {
       return cachedAdsgramSdkJs;
     }
     if (!forceRefresh && !cachedAdsgramSdkJs && adsgramSdkFailedAt && now - adsgramSdkFailedAt < ADSGRAM_SDK_FAIL_TTL_MS) {
       return '';
     }
     if (!adsgramSdkFetchInFlight) {
-      adsgramSdkFetchInFlight = (async () => {
+      const shouldRevalidate = !forceRefresh && Boolean(cachedAdsgramSdkJs);
+      const task = (async () => {
         try {
           const resp = await fetch('https://sad.adsgram.ai/js/sad.min.js', {
             headers: {
@@ -98,6 +100,15 @@ export function registerAdsCoreRoutes(app: Express, ctx: AdServerContext) {
           adsgramSdkFetchInFlight = null;
         }
       })();
+      if (shouldRevalidate) {
+        // Stale-while-revalidate: never block requests while refreshing an existing copy.
+        adsgramSdkFetchInFlight = task.catch(() => cachedAdsgramSdkJs);
+        return cachedAdsgramSdkJs;
+      }
+      adsgramSdkFetchInFlight = task;
+    }
+    if (!forceRefresh && cachedAdsgramSdkJs) {
+      return cachedAdsgramSdkJs;
     }
     return adsgramSdkFetchInFlight;
   }
@@ -106,7 +117,16 @@ export function registerAdsCoreRoutes(app: Express, ctx: AdServerContext) {
 
   app.get('/api/ads/sdk.js', async (_req, res) => {
     try {
-      const code = await getCachedAdsgramSdk();
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const code = await Promise.race([
+        getCachedAdsgramSdk(),
+        new Promise<string>((resolve) => {
+          timer = setTimeout(() => resolve(cachedAdsgramSdkJs || ''), 4500);
+          timer.unref?.();
+        }),
+      ]).finally(() => {
+        if (timer) clearTimeout(timer);
+      });
       if (!code) {
         return res.status(502).type('application/javascript').send('// Adsgram SDK upstream unavailable');
       }

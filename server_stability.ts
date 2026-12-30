@@ -110,6 +110,7 @@ export interface StabilityContext {
   getAppVersion: () => string;
   getSiteUrl: () => string;
   reclaimStaleMatches?: (now?: number) => number;
+  getPgPoolStats?: () => { total: number; idle: number; waiting: number } | null;
   disableDiskIO?: boolean;
 }
 
@@ -227,6 +228,44 @@ export function createStabilityController(ctx: StabilityContext) {
   let alertWorkerRunning = false;
   let backupInFlight: Promise<BackupRecord | null> | null = null;
   let lastStartupVersionChecked = "";
+  const incidentPersistInFlight = new Set<string>();
+  const incidentPersistLastAt = new Map<string, number>();
+  let incidentPersistActive = 0;
+  const INCIDENT_PG_COOLDOWN_MS = 10_000;
+  const INCIDENT_PG_MAX_CONCURRENT = 2;
+  const INCIDENT_PG_FORCE_MAX_CONCURRENT = 4;
+
+  let lastLoopTickAt = Date.now();
+  let lastLoopLagMs = 0;
+  let maxRecentLoopLagMs = 0;
+  let maxRecentLoopLagAt = 0;
+  let loopMonitorTimer: ReturnType<typeof setInterval> | null = null;
+
+  function sampleLoopLag() {
+    const now = Date.now();
+    const lag = Math.max(0, now - lastLoopTickAt - 1000);
+    lastLoopTickAt = now;
+    lastLoopLagMs = lag;
+    if (lag >= maxRecentLoopLagMs || now - maxRecentLoopLagAt > 30_000) {
+      maxRecentLoopLagMs = lag;
+      maxRecentLoopLagAt = now;
+    }
+  }
+
+  function getRuntimeDiag(): Record<string, number> {
+    const mem = process.memoryUsage();
+    const now = Date.now();
+    const liveLag = loopMonitorTimer ? Math.max(0, now - lastLoopTickAt - 1000) : 0;
+    const recentLag = now - maxRecentLoopLagAt <= 30_000 ? maxRecentLoopLagMs : 0;
+    const loopLagMs = Math.max(lastLoopLagMs, recentLag, liveLag);
+    const poolStats = ctx.getPgPoolStats?.();
+    return {
+      evLoopLagMs: Math.round(loopLagMs),
+      heapMb: Math.round(mem.heapUsed / 1048576),
+      rssMb: Math.round(mem.rss / 1048576),
+      ...(poolStats ? { pgTotal: poolStats.total, pgIdle: poolStats.idle, pgWaiting: poolStats.waiting } : {}),
+    };
+  }
 
   const metrics = {
     startedAt: Date.now(),
@@ -411,9 +450,28 @@ export function createStabilityController(ctx: StabilityContext) {
     }
   }
 
-  function persistIncidentToPg(inc: StabilityIncident) {
+  function persistIncidentToPg(inc: StabilityIncident, force = false): Promise<void> | void {
     if (!ctx.getPgActive()) return;
-    ctx.pgQuery(
+    const fp = inc.fingerprint;
+    const now = Date.now();
+    if (!force) {
+      if (incidentPersistActive >= INCIDENT_PG_MAX_CONCURRENT) return;
+      if (incidentPersistInFlight.has(fp)) return;
+      const prevAt = incidentPersistLastAt.get(fp) || 0;
+      if (prevAt && now - prevAt < INCIDENT_PG_COOLDOWN_MS) return;
+    } else if (incidentPersistActive >= INCIDENT_PG_FORCE_MAX_CONCURRENT) {
+      return;
+    }
+
+    if (incidentPersistLastAt.size > 500) {
+      for (const [k, t] of incidentPersistLastAt) {
+        if (now - t > 60_000) incidentPersistLastAt.delete(k);
+      }
+    }
+    incidentPersistLastAt.set(fp, now);
+    incidentPersistInFlight.add(fp);
+    incidentPersistActive++;
+    return ctx.pgQuery(
       `INSERT INTO monitor_incidents (id, fingerprint, severity, source, category, last_at, status, data)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
        ON CONFLICT (fingerprint) DO UPDATE SET
@@ -425,7 +483,12 @@ export function createStabilityController(ctx: StabilityContext) {
          status = EXCLUDED.status,
          data = EXCLUDED.data`,
       [inc.id, inc.fingerprint, inc.severity, inc.source, inc.category, inc.lastAt, inc.status, JSON.stringify(inc)]
-    ).catch((e: any) => console.error("[Stability] pg save incident:", e?.message || e));
+    )
+      .catch((e: any) => console.error("[Stability] pg save incident:", e?.message || e))
+      .finally(() => {
+        incidentPersistInFlight.delete(fp);
+        incidentPersistActive = Math.max(0, incidentPersistActive - 1);
+      });
   }
 
   async function syncFromPgOnReady() {
@@ -448,7 +511,9 @@ export function createStabilityController(ctx: StabilityContext) {
           .slice(0, MAX_INCIDENTS);
         saveDiskIncidentsSoon();
       } else if (incidents.length > 0) {
-        for (const inc of incidents.slice(0, 60)) persistIncidentToPg(inc);
+        for (const inc of incidents.slice(0, 60)) {
+          await persistIncidentToPg(inc, true);
+        }
       }
     } catch (e: any) {
       console.error("[Stability] pg load incidents:", e?.message || e);
@@ -513,6 +578,9 @@ export function createStabilityController(ctx: StabilityContext) {
     if (det.page) metaBits.push(`Экран: ${det.page}`);
     if (det.actor) metaBits.push(`Пользователь: ${det.actor}`);
     if (det.ms) metaBits.push(`Задержка: ${det.ms} мс`);
+    if (det.evLoopLagMs !== undefined && Number(det.evLoopLagMs) >= 200) metaBits.push(`Loop: ${det.evLoopLagMs} мс`);
+    if (det.heapMb !== undefined || det.rssMb !== undefined) metaBits.push(`RAM: ${det.heapMb ?? "?"}/${det.rssMb ?? "?"} МБ`);
+    if (det.pgTotal !== undefined) metaBits.push(`PG: ${det.pgTotal}/${det.pgIdle ?? 0}/${det.pgWaiting ?? 0}`);
     if (metaBits.length) lines.push(esc(metaBits.join(" · ")));
     const site = ctx.getSiteUrl?.();
     if (site) lines.push(`🛠 Админка: ${esc(site)}/#/admin`);
@@ -641,7 +709,7 @@ export function createStabilityController(ctx: StabilityContext) {
     inc.status = "resolved";
     inc.resolvedAt = Date.now();
     saveDiskIncidentsSoon();
-    persistIncidentToPg(inc);
+    persistIncidentToPg(inc, true);
     return true;
   }
 
@@ -654,7 +722,7 @@ export function createStabilityController(ctx: StabilityContext) {
       title: `Ошибка базы данных (${contextLabel})`,
       message: msg,
       fingerprint: `db:${contextLabel}:${msg.slice(0, 60)}`,
-      details: { context: contextLabel },
+      details: { context: contextLabel, ...getRuntimeDiag() },
     });
   }
 
@@ -711,7 +779,7 @@ export function createStabilityController(ctx: StabilityContext) {
           fingerprint: `http5xx:${req.method}:${req.path}:${status}`,
           endpoint: `${req.method} ${req.path}`,
           actor: String(actorInfo),
-          details: { status, ms, endpoint: req.path },
+          details: { status, ms, endpoint: req.path, ...getRuntimeDiag() },
         });
         return;
       }
@@ -736,7 +804,7 @@ export function createStabilityController(ctx: StabilityContext) {
           fingerprint: `slow:${req.method}:${req.path}`,
           endpoint: `${req.method} ${req.path}`,
           actor: String(actorInfo),
-          details: { status, ms, thresholdMs: slowLimit, endpoint: req.path },
+          details: { status, ms, thresholdMs: slowLimit, endpoint: req.path, ...getRuntimeDiag() },
         });
       }
     });
@@ -758,6 +826,11 @@ export function createStabilityController(ctx: StabilityContext) {
   let watchdogIntervalTimer: ReturnType<typeof setInterval> | null = null;
 
   function startWatchdog() {
+    if (!loopMonitorTimer) {
+      lastLoopTickAt = Date.now();
+      loopMonitorTimer = setInterval(sampleLoopLag, 1000);
+      loopMonitorTimer.unref?.();
+    }
     if (watchdogStartTimer || watchdogIntervalTimer) return;
     watchdogStartTimer = setTimeout(() => {
       watchdogStartTimer = null;
@@ -769,6 +842,10 @@ export function createStabilityController(ctx: StabilityContext) {
   }
 
   function stopWatchdog() {
+    if (loopMonitorTimer) {
+      clearInterval(loopMonitorTimer);
+      loopMonitorTimer = null;
+    }
     if (watchdogStartTimer) {
       clearTimeout(watchdogStartTimer);
       watchdogStartTimer = null;
@@ -1416,7 +1493,7 @@ export function createStabilityController(ctx: StabilityContext) {
       if (status === "ack") inc.ackAt = Date.now();
       if (status === "resolved") inc.resolvedAt = Date.now();
       saveDiskIncidentsSoon();
-      persistIncidentToPg(inc);
+      persistIncidentToPg(inc, true);
       res.json({ ok: 1, incident: inc, counts: getOpenCounts() });
     });
 
