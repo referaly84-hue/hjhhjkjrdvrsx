@@ -1682,7 +1682,11 @@ function getAdsCtx(): AdServerContext {
     ageOfPlayer: __srvCtx.ageOfPlayer,
     ensureInitialBudgets: __srvCtx.ensureInitialBudgets,
     compName: (id: string) => __srvCtx.compName(id),
-    getTgBotToken: __srvCtx.tgToken,
+    getTgBotToken: () => channelsCtrl?.resolveChannelCredentials?.("personal_bot")?.token || __srvCtx.tgToken(),
+    getTgBotTokens: () => Array.from(new Set([
+      channelsCtrl?.resolveChannelCredentials?.("personal_bot")?.token,
+      __srvCtx.tgToken(),
+    ].map((x) => String(x || "").trim()).filter(Boolean))),
     getSiteUrl: () => String(db.settings.siteUrl || process.env.APP_URL || "").trim().replace(/\/+$/, ""),
     getFlyeroApiKey: __srvCtx.resolveFlyeroApiKey,
     saveFlyeroApiKey: (key: string) => __srvCtx.saveSecretsFile({ flyeroApiKey: String(key || "").trim() }),

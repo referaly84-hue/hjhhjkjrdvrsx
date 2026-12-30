@@ -1024,7 +1024,7 @@ export function registerAdsCoreRoutes(app: Express, ctx: AdServerContext) {
       req.body?.initData || req.body?.tgInitData,
       undefined,
       req.headers,
-      ctx.getTgBotToken?.()
+      ctx.getTgBotTokens?.() || ctx.getTgBotToken?.()
     );
     if (!parsed || !parsed.verified) {
       return res.status(401).json({ ok: 0, error: 'Недействительная или неподтверждённая подпись Telegram' });

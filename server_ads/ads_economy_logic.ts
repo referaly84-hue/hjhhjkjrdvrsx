@@ -889,6 +889,7 @@ export interface AdServerContext {
   ensureInitialBudgets: () => void;
   compName: (id: string) => string;
   getTgBotToken?: () => string;
+  getTgBotTokens?: () => string[];
   getSiteUrl?: () => string;
   getFlyeroApiKey?: () => string;
   saveFlyeroApiKey?: (key: string) => boolean;
@@ -1715,7 +1716,7 @@ export function verifyAndParseTelegramAuth(
   initData: string | undefined,
   _fallbackUser?: any,
   headers?: any,
-  botTokenOverride?: string
+  botTokenOverride?: string | string[]
 ): {
   ok: true;
   verified: true;
@@ -1724,15 +1725,23 @@ export function verifyAndParseTelegramAuth(
   username: string;
   photoUrl: string;
 } | null {
-  const botToken = String(
-    botTokenOverride ||
-    process.env.TELEGRAM_BOT_TOKEN ||
-    process.env.TG_BOT_TOKEN ||
-    process.env.TG_TOKEN ||
-    db?.settings?.tgToken ||
-    ''
-  ).trim();
-  if (!botToken) return null;
+  const overrideList = Array.isArray(botTokenOverride)
+    ? botTokenOverride
+    : (botTokenOverride ? [botTokenOverride] : []);
+  const candidateTokens = Array.from(
+    new Set(
+      [
+        ...overrideList,
+        process.env.TELEGRAM_BOT_TOKEN,
+        process.env.TG_BOT_TOKEN,
+        process.env.TG_TOKEN,
+        db?.settings?.tgToken,
+      ]
+        .map((t) => String(t || '').trim())
+        .filter(Boolean)
+    )
+  );
+  if (!candidateTokens.length) return null;
 
   const rawInitData =
     typeof initData === 'string' && initData.trim()
@@ -1762,16 +1771,23 @@ export function verifyAndParseTelegramAuth(
     });
     entries.sort();
     const dataCheckString = entries.join('\n');
-    const secretKey = crypto.createHmac('sha256', 'WebAppData').update(botToken).digest();
-    const calcHash = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
     const providedHash = String(hash).trim().toLowerCase();
-    if (
-      providedHash.length !== calcHash.length ||
-      !/^[a-f0-9]+$/.test(providedHash) ||
-      !crypto.timingSafeEqual(Buffer.from(providedHash, 'hex'), Buffer.from(calcHash, 'hex'))
-    ) {
-      return null;
+    if (!/^[a-f0-9]+$/.test(providedHash)) return null;
+    const providedBuf = Buffer.from(providedHash, 'hex');
+
+    let matched = false;
+    for (const tok of candidateTokens) {
+      const secretKey = crypto.createHmac('sha256', 'WebAppData').update(tok).digest();
+      const calcHash = crypto.createHmac('sha256', secretKey).update(dataCheckString).digest('hex');
+      if (providedHash.length === calcHash.length) {
+        const calcBuf = Buffer.from(calcHash, 'hex');
+        if (crypto.timingSafeEqual(providedBuf, calcBuf)) {
+          matched = true;
+          break;
+        }
+      }
     }
+    if (!matched) return null;
 
     parsedUser = JSON.parse(userJson);
   } catch {
@@ -1807,7 +1823,7 @@ export function extractTgHintsFromReq(ctx: AdServerContext, req: any): {
         req.body?.tgInitData || req.body?.initData,
         undefined,
         req.headers,
-        ctx.getTgBotToken?.()
+        ctx.getTgBotTokens?.() || ctx.getTgBotToken?.()
       );
   if (req && cached === undefined) {
     req.__verifiedTgAuth = tgParsed || null;

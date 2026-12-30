@@ -91,6 +91,10 @@ function isSafeOutboundExternalUrl(raw: any): string {
 }
 
 let cachedFlyeroBotUsername = '';
+let lastGoodFlyeroHost = '';
+let cachedFlyeroBotMetaFailedAt = 0;
+const FLYERO_BOT_META_TTL_MS = 30 * 60 * 1000;
+const FLYERO_BOT_META_FAIL_TTL_MS = 30 * 1000;
 let cachedFlyeroBotMeta: {
   apiKeyHash: string;
   fetchedAt: number;
@@ -227,7 +231,10 @@ async function callFlyeroApi(
 ): Promise<{ ok: boolean; data?: any; error?: string; host?: string; prohibitedMethod?: boolean }> {
   if (!apiKey) return { ok: false, error: 'Flyero API key is missing' };
   let lastError = 'Flyero API unavailable';
-  for (const host of FLYERO_API_HOSTS) {
+  const hosts = lastGoodFlyeroHost
+    ? [lastGoodFlyeroHost, ...FLYERO_API_HOSTS.filter((h) => h !== lastGoodFlyeroHost)]
+    : FLYERO_API_HOSTS;
+  for (const host of hosts) {
     try {
       const resp = await fetch(`${host}/${method}`, {
         method: 'POST',
@@ -236,7 +243,7 @@ async function callFlyeroApi(
           Accept: 'application/json',
         },
         body: JSON.stringify({ key: apiKey, ...payload }),
-        signal: AbortSignal.timeout(2500),
+        signal: AbortSignal.timeout(3500),
       });
       const text = await resp.text();
       let json: any = null;
@@ -274,7 +281,9 @@ async function callFlyeroApi(
           key_number: Number.isFinite(Number(resObj.key_number)) ? Number(resObj.key_number) : null,
           bot_id: Number.isFinite(Number(resObj.bot_id)) ? Number(resObj.bot_id) : null,
         };
+        cachedFlyeroBotMetaFailedAt = 0;
       }
+      lastGoodFlyeroHost = host;
       return { ok: true, data: json, host };
     } catch (err: any) {
       lastError = String(err?.message || 'Network error').slice(0, 200);
@@ -285,10 +294,17 @@ async function callFlyeroApi(
 
 async function getFlyeroBotMeta(apiKey: string) {
   const keyHash = hashApiKeyShort(apiKey);
-  if (cachedFlyeroBotMeta && cachedFlyeroBotMeta.apiKeyHash === keyHash && Date.now() - cachedFlyeroBotMeta.fetchedAt < 5 * 60 * 1000) {
+  const now = Date.now();
+  if (cachedFlyeroBotMeta && cachedFlyeroBotMeta.apiKeyHash === keyHash && now - cachedFlyeroBotMeta.fetchedAt < FLYERO_BOT_META_TTL_MS) {
     return cachedFlyeroBotMeta;
   }
-  await callFlyeroApi(apiKey, 'get_me', {});
+  if (cachedFlyeroBotMetaFailedAt && now - cachedFlyeroBotMetaFailedAt < FLYERO_BOT_META_FAIL_TTL_MS) {
+    return cachedFlyeroBotMeta && cachedFlyeroBotMeta.apiKeyHash === keyHash ? cachedFlyeroBotMeta : null;
+  }
+  const meRes = await callFlyeroApi(apiKey, 'get_me', {});
+  if (!meRes.ok) {
+    cachedFlyeroBotMetaFailedAt = Date.now();
+  }
   return cachedFlyeroBotMeta && cachedFlyeroBotMeta.apiKeyHash === keyHash ? cachedFlyeroBotMeta : null;
 }
 
@@ -810,7 +826,7 @@ export function registerExternalProvidersRoutes(app: Express, ctx: AdServerConte
             blockId: 'flyero',
             actorKey: actor.actorKey,
             tgId: tgIdStr,
-            detail: 'Flyer status таймаут 5с (fail-open)',
+            detail: 'Flyer status таймаут 8с (fail-open)',
           });
           sendOnce({
             ok: 1,
@@ -819,13 +835,14 @@ export function registerExternalProvidersRoutes(app: Express, ctx: AdServerConte
             required: true,
             passed: true,
             apiUnavailable: true,
+            reason: 'api_timeout',
             intervalHours: cfg.intervalHours,
             tasksLimit: cfg.tasksLimit,
             tasks: [],
           });
         }
         resolve();
-      }, 5000);
+      }, 8000);
       deadlineTimer.unref?.();
     });
 
@@ -1081,6 +1098,7 @@ export function registerExternalProvidersRoutes(app: Express, ctx: AdServerConte
       keyNumber !== null ? `key_number: ${keyNumber}` : '',
       `статус: ${botStatus ? 'активен' : 'выключен'}`,
       botUsername ? `@${botUsername}` : '',
+      tgIdNum && botType !== 'sub' && botType !== 'max' ? `заданий: ${tasksCount}` : (!tgIdNum ? 'нет tgId для проверки заданий' : ''),
     ].filter(Boolean).join(', ');
     const subWarning = botType === 'sub'
       ? ` ⚠️ Внимание: ключ типа "sub" показывает все каналы из настроек кабинета Flyer сразу. Чтобы строго показывалось ${cfg.tasksLimit} шт., настройте количество спонсоров в кабинете Flyer или переключите ресурс на тип "tasks" (задания).`
